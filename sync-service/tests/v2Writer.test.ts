@@ -104,3 +104,34 @@ test('concurrent branch writes over overlapping products do not deadlock', opts,
   const results = await Promise.all(writes);
   assert.ok(results.every((r) => r.rowsWritten === 3000));
 });
+
+test('recomputeNames does not deadlock with a branch write holding the same products', opts, async () => {
+  // Ids in the opposite order to barcodes: '6000009' gets the lower id.
+  await target.writeBranchFull({
+    chainId: chain.id, storeCode: '200', file: 'PriceFull1-001-200-20261113-030000.gz', size: '1', modified: 'm',
+    items: [item('6000009', 3)],
+  });
+  await target.writeBranchFull({
+    chainId: chain.id, storeCode: '201', file: 'PriceFull1-001-201-20261113-030000.gz', size: '1', modified: 'm',
+    items: [item('6000001', 3)],
+  });
+  const ids = (await sql`select id from products where barcode in ('6000001', '6000009') order by id`).map((r) => r.id as number);
+
+  // A branch write, as upsertProducts does it: lock the products in barcode
+  // order, '6000001' now and '6000009' a moment later, in one transaction.
+  let locked!: () => void;
+  const firstLockTaken = new Promise<void>((resolve) => { locked = resolve; });
+  const branch = sql.begin(async (tx) => {
+    await tx`update products set updated_at = now() where barcode = '6000001'`;
+    locked();
+    await new Promise((r) => setTimeout(r, 500));
+    await tx`update products set updated_at = now() where barcode = '6000009'`;
+  });
+  await firstLockTaken;
+  // Meanwhile a finished chain recomputes names for both products.
+  const recompute = target.recomputeNames(ids);
+
+  const [b, r] = await Promise.allSettled([branch, recompute]);
+  assert.equal(b.status, 'fulfilled', b.status === 'rejected' ? String(b.reason) : '');
+  assert.equal(r.status, 'fulfilled', r.status === 'rejected' ? String(r.reason) : '');
+});

@@ -195,43 +195,53 @@ export async function upsertProducts(db: Db, items: ParsedItem[]): Promise<Map<s
  * touched in a sync, after all of that sync's price rows are written — not
  * per store — so a product carried by 90 branches gets recomputed once, not
  * 90 times.
+ *
+ * Each batch runs in its own transaction that first locks its products in
+ * **barcode** order, the same order upsertProducts locks them in. Branch
+ * writes of other chains are often still running when a chain recomputes;
+ * locking in any other order (an UPDATE … FROM takes locks in join order)
+ * deadlocks against them.
  */
-export async function recomputeNamesAndKeywords(db: Db, productIds: number[]): Promise<number> {
+export async function recomputeNamesAndKeywords(db: TxDb, productIds: number[]): Promise<number> {
   if (!productIds.length) return 0;
   let updated = 0;
 
   const sorted = [...new Set(productIds)].sort((a, b) => a - b);
   for (const batch of chunk(sorted, UPSERT_CHUNK_SIZE)) {
-    const rows = await db<{ product_id: number; item_name: string }[]>`
-      select product_id, item_name from prices where product_id = any(${batch})
-    `;
-    const namesByProduct = new Map<number, string[]>();
-    for (const r of rows) {
-      const arr = namesByProduct.get(r.product_id);
-      if (arr) arr.push(r.item_name);
-      else namesByProduct.set(r.product_id, [r.item_name]);
-    }
+    updated += (await db.begin(async (tx) => {
+      await tx`select id from products where id = any(${batch}) order by barcode for update`;
 
-    const updates = [...namesByProduct.entries()].map(([id, names]) => {
-      const name = pickCanonicalName(names);
-      const keywords = [...new Set(names.flatMap((n) => generateKeywords(n)))];
-      return { id, name, name_lower: name.toLowerCase(), keywords };
-    });
-    if (!updates.length) continue;
+      const rows = await tx<{ product_id: number; item_name: string }[]>`
+        select product_id, item_name from prices where product_id = any(${batch})
+      `;
+      const namesByProduct = new Map<number, string[]>();
+      for (const r of rows) {
+        const arr = namesByProduct.get(r.product_id);
+        if (arr) arr.push(r.item_name);
+        else namesByProduct.set(r.product_id, [r.item_name]);
+      }
 
-    await db`
-      update products p set
-        name = u.name,
-        name_lower = u.name_lower,
-        keywords = u.keywords,
-        updated_at = now()
-      from (
-        select * from jsonb_to_recordset(${db.json(updates as any)})
-          as u(id integer, name text, name_lower text, keywords text[])
-      ) as u
-      where p.id = u.id
-    `;
-    updated += updates.length;
+      const updates = [...namesByProduct.entries()].map(([id, names]) => {
+        const name = pickCanonicalName(names);
+        const keywords = [...new Set(names.flatMap((n) => generateKeywords(n)))];
+        return { id, name, name_lower: name.toLowerCase(), keywords };
+      });
+      if (!updates.length) return 0;
+
+      await tx`
+        update products p set
+          name = u.name,
+          name_lower = u.name_lower,
+          keywords = u.keywords,
+          updated_at = now()
+        from (
+          select * from jsonb_to_recordset(${tx.json(updates as any)})
+            as u(id integer, name text, name_lower text, keywords text[])
+        ) as u
+        where p.id = u.id
+      `;
+      return updates.length;
+    })) as number;
   }
   return updated;
 }
