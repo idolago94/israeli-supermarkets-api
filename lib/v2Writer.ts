@@ -261,7 +261,8 @@ export async function upsertProducts(db: Db, items: ParsedItem[]): Promise<Map<s
  * 90 times.
  *
  * Each batch runs in its own transaction that first locks its products in
- * **barcode** order, the same order upsertProducts locks them in. Branch
+ * **barcode** order (FOR NO KEY UPDATE), the same order upsertProducts locks
+ * them in. Branch
  * writes of other chains are often still running when a chain recomputes;
  * locking in any other order (an UPDATE … FROM takes locks in join order)
  * deadlocks against them.
@@ -273,7 +274,11 @@ export async function recomputeNamesAndKeywords(db: TxDb, productIds: number[]):
   const sorted = [...new Set(productIds)].sort((a, b) => a - b);
   for (const batch of chunk(sorted, UPSERT_CHUNK_SIZE)) {
     updated += (await db.begin(async (tx) => {
-      await tx`select id from products where id = any(${batch}) order by barcode for update`;
+      // FOR NO KEY UPDATE, not FOR UPDATE: branch price writes hold FOR KEY
+      // SHARE locks on the products they reference (the prices foreign key),
+      // in file order. FOR UPDATE conflicts with those and deadlocked against
+      // them; FOR NO KEY UPDATE doesn't (the UPDATE below changes no key).
+      await tx`select id from products where id = any(${batch}) order by barcode for no key update`;
 
       const rows = await tx<{ product_id: number; item_name: string }[]>`
         select product_id, item_name from prices where product_id = any(${batch})
