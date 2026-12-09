@@ -270,3 +270,34 @@ test('deleteClosedStores deletes branches missing from the listings, with their 
   assert.deepEqual((await deleteClosedStores(sql, closedChain.id, [])).deleted, []);
   assert.equal((await sql`select count(*)::int as n from stores where chain_id = ${closedChain.id}`)[0].n, 9);
 });
+
+test('recomputeNames does not deadlock with a branch price write referencing the same products', opts, async () => {
+  // Two products; ids opposite to barcode order doesn't matter here: what
+  // matters is that a price insert takes a FOR KEY SHARE lock on each product
+  // it references, in the file's order, not barcode order.
+  await target.writeBranchFull({
+    chainId: chain.id, storeCode: '250', file: 'PriceFull1-001-250-20261113-030000.gz', size: '1', modified: 'm',
+    items: [item('9300001', 3), item('9300009', 3)],
+  });
+  const products = await sql`select id, barcode from products where barcode in ('9300001', '9300009') order by barcode`;
+  const [low, high] = products.map((p) => p.id as number);
+  await target.ensureStores(chain.id, ['251']);
+  const [{ id: storeId }] = await sql`select id from stores where chain_id = ${chain.id} and store_code = '251'`;
+
+  // A branch's price transaction: references the higher barcode first, then
+  // the lower one a moment later (key-share locks in file order).
+  let locked!: () => void;
+  const firstLockTaken = new Promise<void>((resolve) => { locked = resolve; });
+  const branch = sql.begin(async (tx) => {
+    await tx`insert into prices (product_id, store_id, item_name, price) values (${high}, ${storeId}, 'x', 1)`;
+    locked();
+    await new Promise((r) => setTimeout(r, 500));
+    await tx`insert into prices (product_id, store_id, item_name, price) values (${low}, ${storeId}, 'x', 1)`;
+  });
+  await firstLockTaken;
+  const recompute = target.recomputeNames([low, high]);
+
+  const [b, r] = await Promise.allSettled([branch, recompute]);
+  assert.equal(b.status, 'fulfilled', b.status === 'rejected' ? String(b.reason) : '');
+  assert.equal(r.status, 'fulfilled', r.status === 'rejected' ? String(r.reason) : '');
+});
