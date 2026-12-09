@@ -32,6 +32,7 @@ To keep it running across reboots and crashes:
 ```bash
 ./deploy/install-macos.sh   # launchd agent (macOS)
 ./deploy/install-linux.sh   # systemd user unit (Linux)
+sudo ./deploy/install-linux.sh --system --user catalog-sync   # system unit, own user (Linux server)
 ```
 
 To look around the dashboard without a database or network access, run

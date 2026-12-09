@@ -1,0 +1,42 @@
+# systemd system unit for the catalog sync service (Linux, dedicated server).
+# `sudo ./deploy/install-linux.sh --system --user <name>` fills in the
+# __PLACEHOLDERS__, writes it to /etc/systemd/system/catalog-sync.service and
+# enables it. It runs as its own Linux user, starts at boot, and can write only
+# to its data folder.
+[Unit]
+Description=Catalog sync service (Cerberus -> catalog v2)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=__USER__
+Group=__GROUP__
+WorkingDirectory=__SERVICE_DIR__
+ExecStart=__NODE__ -r ts-node/register/transpile-only src/main.ts
+Restart=always
+RestartSec=10
+# Lets a run in progress close its connections; unfinished work resumes on start.
+KillSignal=SIGTERM
+TimeoutStopSec=15
+
+# Hardening: everything is read-only except the data folder (SQLite history,
+# its WAL files, and the raw-file store) and a private /tmp.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=__DATA_DIR__
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+# Resources. Override at install time with --memory-max and --cpu-weight.
+MemoryMax=__MEMORY_MAX__
+CPUWeight=__CPU_WEIGHT__
+
+[Install]
+WantedBy=multi-user.target

@@ -122,14 +122,28 @@ This makes it start at boot or login and restart if it crashes.
 ./deploy/install-macos.sh
 ```
 
-**Linux (systemd user unit):**
+**Linux, personal machine (systemd user unit):** runs as you, and starts at
+boot once lingering is on (the script turns it on, or tells you how).
 
 ```bash
 ./deploy/install-linux.sh
 ```
 
+**Linux, dedicated server (systemd system unit):** runs as its own Linux user,
+starts at boot, and can write only to its data folder (`data/`, or
+`SYNC_DATA_DIR`). Clone the repo as that user first, for example under
+`/srv/catalog-sync`, and install Node system-wide (not with nvm), since the
+service user can't use a Node inside someone's home folder.
+
+```bash
+sudo ./deploy/install-linux.sh --system --user catalog-sync
+```
+
+It writes `/etc/systemd/system/catalog-sync.service` with `MemoryMax=1G` and
+`CPUWeight=100`. Change them with `--memory-max 2G` or `--cpu-weight 50`.
+
 The scripts record the absolute path of the current `node`. If you later
-switch Node versions (nvm), run the script again.
+switch Node versions, run the script again.
 
 **Check:** `npm run doctor` reports "service status — running". The dashboard
 opens at http://localhost:4100 without running `npm start`.
@@ -139,13 +153,16 @@ except 03:00, the branch list at 02:30, and the full sync at 03:00.
 
 ## Day-to-day
 
-| Task | macOS | Linux |
-|---|---|---|
-| Service logs | `tail -f data/service.log` | `journalctl --user -u catalog-sync -f` |
-| Restart | `launchctl kickstart -k gui/$(id -u)/com.catalog.sync-service` | `systemctl --user restart catalog-sync` |
-| Stop | `launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/com.catalog.sync-service.plist` | `systemctl --user stop catalog-sync` |
-| Uninstall | stop, then `rm ~/Library/LaunchAgents/com.catalog.sync-service.plist` | `systemctl --user disable --now catalog-sync && rm ~/.config/systemd/user/catalog-sync.service` |
-| Health | `npm run doctor`, or `curl localhost:4100/api/health` | same |
+| Task | macOS | Linux, user unit | Linux, system unit |
+|---|---|---|---|
+| Service logs | `tail -f data/service.log` | `journalctl --user -u catalog-sync -f` | `journalctl -u catalog-sync -f` |
+| Restart | `launchctl kickstart -k gui/$(id -u)/com.catalog.sync-service` | `systemctl --user restart catalog-sync` | `sudo systemctl restart catalog-sync` |
+| Stop | `launchctl bootout gui/$(id -u) ~/Library/LaunchAgents/com.catalog.sync-service.plist` | `systemctl --user stop catalog-sync` | `sudo systemctl stop catalog-sync` |
+| Uninstall | stop, then `rm ~/Library/LaunchAgents/com.catalog.sync-service.plist` | `systemctl --user disable --now catalog-sync && rm ~/.config/systemd/user/catalog-sync.service` | `sudo systemctl disable --now catalog-sync && sudo rm /etc/systemd/system/catalog-sync.service` |
+| Health | `npm run doctor`, or `curl localhost:4100/api/health` | same | same, as the service user: `sudo -iu catalog-sync` |
+
+With the system unit, run `git pull`, `npm ci` and `npm run migrate` as the
+service user (`sudo -iu catalog-sync`), and restart with `sudo`.
 
 Run history, logs and raw files are on the dashboard: Runs, Logs, Trends,
 Schedule. The data itself is in `sync-service/data/`; back that folder up if
