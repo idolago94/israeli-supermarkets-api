@@ -187,3 +187,39 @@ test('recomputeNames does not deadlock with a branch write holding the same prod
   assert.equal(b.status, 'fulfilled', b.status === 'rejected' ? String(b.reason) : '');
   assert.equal(r.status, 'fulfilled', r.status === 'rejected' ? String(r.reason) : '');
 });
+
+test('writing the same products again leaves their rows untouched', opts, async () => {
+  const items = [item('8000001', 5, 'קפה'), item('8000002', 6, 'תה')];
+  const write = (code: string, size: string) => target.writeBranchFull({
+    chainId: chain.id, storeCode: code, file: `PriceFull1-001-${code}-20261113-030000.gz`, size, modified: 'm', items,
+  });
+  await write('220', '1');
+  const ids = (await sql`select id from products where barcode in ('8000001', '8000002') order by id`).map((r) => r.id as number);
+  await target.recomputeNames(ids);
+  const versions = async () =>
+    (await sql`select barcode, xmin::text as v from products where barcode in ('8000001', '8000002') order by barcode`)
+      .map((r) => `${r.barcode}:${r.v}`);
+  const before = await versions();
+
+  // Another branch with the same products, then a recompute: nothing changed.
+  const r = await write('221', '1');
+  assert.equal(r.rowsWritten, 2, 'prices still written, with the right product ids');
+  assert.equal(await target.recomputeNames(ids), 0, 'no product needed a new name');
+  assert.deepEqual(await versions(), before, 'no product row was rewritten');
+  const priceVersion = async () =>
+    (await sql`select pr.xmin::text as v from prices pr join stores s on s.id = pr.store_id
+      join products p on p.id = pr.product_id where s.store_code = '221' and p.barcode = '8000001'`)[0].v;
+  const priceBefore = await priceVersion();
+  await target.writeBranchFull({
+    chainId: chain.id, storeCode: '221', file: 'PriceFull1-001-221-20261114-030000.gz', size: '2', modified: 'm2', items,
+  });
+  assert.equal(await priceVersion(), priceBefore, 'an unchanged price row was not rewritten');
+
+  // A real change is still written.
+  await target.writeBranchFull({
+    chainId: chain.id, storeCode: '222', file: 'PriceFull1-001-222-20261113-030000.gz', size: '1', modified: 'm',
+    items: [{ ...item('8000001', 5, 'קפה'), brand: 'עלית' }],
+  });
+  const [p] = await sql`select brand from products where barcode = '8000001'`;
+  assert.equal(p.brand, 'עלית');
+});
