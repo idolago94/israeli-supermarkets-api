@@ -86,6 +86,8 @@ test('classifyError: transient vs permanent vs session', () => {
   assert.equal(classifyError(new CerberusHttpError('x', 404)), 'permanent');
   assert.equal(classifyError(new StepTimeoutError('download', 1000)), 'transient');
   assert.equal(classifyError(Object.assign(new Error('deadlock'), { code: '40P01' })), 'transient');
+  assert.equal(classifyError(Object.assign(new Error('out of memory'), { code: '53200' })), 'transient');
+  assert.equal(classifyError(Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' })), 'transient');
   assert.equal(classifyError(Object.assign(new Error('conn'), { code: '08006' })), 'transient');
   assert.equal(classifyError(Object.assign(new Error('dup'), { code: '23505' })), 'permanent');
   assert.equal(classifyError(new CerberusSessionExpiredError('x')), 'session');
@@ -257,4 +259,31 @@ test('error messages include the network cause', async () => {
   err.cause = Object.assign(new Error('self-signed certificate in certificate chain'), { code: 'SELF_SIGNED_CERT_IN_CHAIN' });
   assert.equal(errorMessage(err), 'fetch failed (SELF_SIGNED_CERT_IN_CHAIN: self-signed certificate in certificate chain)');
   assert.equal(errorMessage(new Error('plain')), 'plain');
+});
+
+test('Semaphore runs at most `limit` tasks at once, in order, and drops aborted waiters', async () => {
+  const { Semaphore } = await import('../src/semaphore');
+  const sem = new Semaphore(1);
+  const order: string[] = [];
+  let active = 0;
+  let maxActive = 0;
+  const task = (name: string, ms: number) => async () => {
+    active++;
+    maxActive = Math.max(maxActive, active);
+    order.push(`start ${name}`);
+    await new Promise((r) => setTimeout(r, ms));
+    active--;
+    return name;
+  };
+  const ctrl = new AbortController();
+  const a = sem.run(task('a', 20));
+  const b = sem.run(task('b', 5), ctrl.signal);
+  const c = sem.run(task('c', 5));
+  assert.equal(sem.waiting, 2);
+  ctrl.abort(new Error('cancelled'));
+  await assert.rejects(b, /cancelled/);
+  assert.deepEqual(await Promise.all([a, c]), ['a', 'c']);
+  assert.equal(maxActive, 1);
+  assert.deepEqual(order, ['start a', 'start c'], 'the aborted waiter never ran');
+  assert.throws(() => new Semaphore(0));
 });

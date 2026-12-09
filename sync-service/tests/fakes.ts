@@ -180,7 +180,22 @@ export class FakeTarget implements Target {
     }
     return out;
   }
+  /** Makes each branch write take this long, to observe write concurrency. */
+  writeDelayMs = 0;
+  activeWrites = 0;
+  maxActiveWrites = 0;
+  private async trackWrite(): Promise<void> {
+    this.activeWrites++;
+    this.maxActiveWrites = Math.max(this.maxActiveWrites, this.activeWrites);
+    try {
+      if (this.writeDelayMs) await new Promise((r) => setTimeout(r, this.writeDelayMs));
+    } finally {
+      this.activeWrites--;
+    }
+  }
+
   async writeBranchFull(input: FullBranchInput): Promise<BranchWriteResult> {
+    await this.trackWrite();
     this.maybeFail(`${input.chainId}/${input.storeCode}`);
     const s = this.store(input.chainId, input.storeCode);
     const prices = new Map<string, number>();

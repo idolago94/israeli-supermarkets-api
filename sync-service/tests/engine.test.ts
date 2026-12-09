@@ -429,3 +429,28 @@ test('a full run deletes branches that are in neither the Stores file nor the Pr
   assert.ok(!h.target.stores.get('chain_a')!.has('099'), 'the closed branch is gone');
   assert.ok(h.target.stores.get('chain_a')!.has('001'));
 });
+
+test('branch writes go through a single writer across chains', async () => {
+  const h = harness();
+  publishChain(h, CHAIN_A, NO_A, ['001', '002', '003', '004']);
+  publishChain(h, CHAIN_B, NO_B, ['010', '011', '012', '013']);
+  h.target.writeDelayMs = 20;
+
+  const runId = h.engine.startRun({ type: 'full', trigger: 'manual' });
+  await h.engine.idle();
+
+  assert.equal(h.repo.getRun(runId)!.status, 'succeeded');
+  assert.equal(h.target.fullWrites.length, 8);
+  assert.equal(h.target.maxActiveWrites, 1, 'never two writes at once');
+});
+
+test('with SYNC_DB_WRITERS above 1, writes may overlap', async () => {
+  const h = harness({ config: { dbWriters: 4 } });
+  publishChain(h, CHAIN_A, NO_A, ['001', '002', '003', '004']);
+  publishChain(h, CHAIN_B, NO_B, ['010', '011', '012', '013']);
+  h.target.writeDelayMs = 30;
+
+  await h.engine.startRun({ type: 'full', trigger: 'manual' });
+  await h.engine.idle();
+  assert.ok(h.target.maxActiveWrites > 1);
+});
