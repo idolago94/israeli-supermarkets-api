@@ -222,6 +222,11 @@ export class FakeTarget implements Target {
     this.recomputed.push(ids);
     return ids.length;
   }
+  orphanCleanups = 0;
+  async deleteOrphanProducts(): Promise<number> {
+    this.orphanCleanups++;
+    return 0;
+  }
   async close(): Promise<void> {}
 }
 

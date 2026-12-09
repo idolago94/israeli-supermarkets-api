@@ -457,13 +457,26 @@ export class Engine {
     const jobs = this.repo.chainJobsForRun(runId).filter((j) => ['queued', 'running'].includes(j.status));
     await Promise.all(jobs.map((job) => this.executeChain(run, params, job, signal)));
 
-    const finished = this.finishRun(runId);
+    // After a full run, once every branch write of this run is done: delete
+    // products no store sells any more. Prices are one row per product per
+    // store (no history), so a product without any is gone from every store.
+    const extra: Record<string, unknown> = {};
+    if (run.type === 'full' && !signal.aborted) {
+      try {
+        extra.orphanProductsDeleted = await this.target.deleteOrphanProducts();
+        log.info('deleted products no store sells any more', { count: extra.orphanProductsDeleted });
+      } catch (err) {
+        log.error('deleting orphan products failed — they will be retried after the next full run', { error: errorMessage(err) });
+      }
+    }
+
+    const finished = this.finishRun(runId, undefined, extra);
     log.info(`run #${runId} finished: ${finished.status}`, { durationMs: finished.duration_ms, summary: parseJson(finished.summary, {}) });
     if (this.onRunFinished) await this.onRunFinished(finished).catch(() => {});
   }
 
   /** Works out the run's final status and summary from its chains. */
-  private finishRun(runId: number, forced?: RunStatus): RunRow {
+  private finishRun(runId: number, forced?: RunStatus, extra: Record<string, unknown> = {}): RunRow {
     const run = this.mustRun(runId);
     const jobs = this.repo.chainJobsForRun(runId);
     const counts = this.repo.taskCounts({ runId });
@@ -488,7 +501,7 @@ export class Engine {
       status,
       finished_at: now,
       duration_ms: now - (run.started_at ?? run.created_at),
-      summary: { chains: byStatus, branches: counts, ...totals },
+      summary: { chains: byStatus, branches: counts, ...totals, ...extra },
     });
     return this.mustRun(runId);
   }

@@ -5,6 +5,7 @@ import {
   BranchWriteResult,
   DeltaBranchInput,
   FullBranchInput,
+  deleteOrphanProducts,
   ensureStoreRows,
   loadStoreRows,
   recomputeNamesAndKeywords,
@@ -37,6 +38,8 @@ export interface Target {
   /** One branch's Price (delta) file: products first, then its prices in one transaction. */
   writeBranchDelta(input: DeltaBranchInput): Promise<BranchWriteResult>;
   recomputeNames(productIds: number[]): Promise<number>;
+  /** Deletes products no store sells any more. Returns how many. */
+  deleteOrphanProducts(): Promise<number>;
   close(): Promise<void>;
 }
 
@@ -64,6 +67,7 @@ export function postgresTarget(connectionString: string): Target {
     writeBranchFull: (input) => writeBranchFull(sql, { statementTimeoutMs, ...input }),
     writeBranchDelta: (input) => writeBranchDelta(sql, { statementTimeoutMs, ...input }),
     recomputeNames: (ids) => recomputeNamesAndKeywords(sql, ids),
+    deleteOrphanProducts: () => deleteOrphanProducts(sql),
     close: () => sql.end({ timeout: 5 }),
   };
 }

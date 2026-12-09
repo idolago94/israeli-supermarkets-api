@@ -277,6 +277,36 @@ export async function recomputeNamesAndKeywords(db: TxDb, productIds: number[]):
   return updated;
 }
 
+/**
+ * Deletes products that no store sells any more: no row in `prices`. A
+ * product loses its last price when every branch's full snapshot stops
+ * listing it (deleteStalePrices), and a branch write that fails after its
+ * products were committed can leave a product with no price at all.
+ *
+ * Keeps products with manually assigned `departments`, the one thing a re-sync
+ * can't recreate. Runs in batches in barcode order and skips rows another
+ * writer has locked, so it can't deadlock with branch writes. Call it when no
+ * branch write of your own is running: a product deleted between a branch's
+ * product upsert and its price insert fails that branch's write.
+ */
+export async function deleteOrphanProducts(db: Db, batchSize = 5000): Promise<number> {
+  let deleted = 0;
+  for (;;) {
+    const result = await db`
+      delete from products where id in (
+        select p.id from products p
+        where not exists (select 1 from prices pr where pr.product_id = p.id)
+          and coalesce(cardinality(p.departments), 0) = 0
+        order by p.barcode
+        limit ${batchSize}
+        for update skip locked
+      )
+    `;
+    deleted += result.count;
+    if (result.count < batchSize) return deleted;
+  }
+}
+
 // ─── prices ───────────────────────────────────────────────────────────────────
 
 export interface PriceRow {

@@ -43,6 +43,7 @@ test('full run: every branch of every chain is written, one transaction per bran
   );
   assert.equal(h.target.recomputed.length, 2);
   assert.equal(h.repo.touchedProducts(chainA.id).length, 0, 'cleared after the recompute');
+  assert.equal(h.target.orphanCleanups, 1, 'products no store sells are deleted once, after the run');
   // Raw files kept for replay.
   assert.equal(h.repo.rawFilesForTask(task.id).length, 1);
   assert.deepEqual(h.finished, [runId]);
