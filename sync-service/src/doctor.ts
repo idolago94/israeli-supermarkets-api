@@ -86,8 +86,8 @@ async function main(): Promise<void> {
         const missingTables = ['chains', 'stores', 'products', 'prices'].filter((t) => !tables.some((r: any) => r.table_name === t));
         if (missingTables.length) throw new Error(`missing tables: ${missingTables.join(', ')}`);
         const cols = await sql`select column_name from information_schema.columns where table_schema = current_schema()
-          and table_name = 'stores' and column_name in ('last_delta_ts', 'last_delta_file')`;
-        if (cols.length < 2) throw new Error('stores.last_delta_ts / last_delta_file missing');
+          and table_name = 'stores' and column_name in ('last_delta_ts', 'last_delta_file', 'last_price_hash')`;
+        if (cols.length < 3) throw new Error('stores.last_delta_ts / last_delta_file / last_price_hash missing');
       }, 'run `npm run migrate` in sync-service/');
     }
     await sql.end({ timeout: 5 }).catch(() => {});
