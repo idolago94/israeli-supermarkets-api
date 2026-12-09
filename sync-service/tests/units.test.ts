@@ -86,6 +86,8 @@ test('classifyError: transient vs permanent vs session', () => {
   assert.equal(classifyError(new CerberusHttpError('x', 404)), 'permanent');
   assert.equal(classifyError(new StepTimeoutError('download', 1000)), 'transient');
   assert.equal(classifyError(Object.assign(new Error('deadlock'), { code: '40P01' })), 'transient');
+  assert.equal(classifyError(Object.assign(new Error('out of memory'), { code: '53200' })), 'transient');
+  assert.equal(classifyError(Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' })), 'transient');
   assert.equal(classifyError(Object.assign(new Error('conn'), { code: '08006' })), 'transient');
   assert.equal(classifyError(Object.assign(new Error('dup'), { code: '23505' })), 'permanent');
   assert.equal(classifyError(new CerberusSessionExpiredError('x')), 'session');
