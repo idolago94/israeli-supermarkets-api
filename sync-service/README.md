@@ -53,6 +53,12 @@ and logs.
 
 - **Chains run in parallel.** Inside a chain, `SYNC_BRANCH_CONCURRENCY`
   branches run at once (default 3).
+- **One writer.** Downloads and parsing run in parallel, but every catalog
+  write (branch writes, name recomputes, closed-branch deletion) goes through
+  a single writer, in arrival order (`SYNC_DB_WRITERS`, default 1). Two writes
+  never lock rows against each other, so they can't deadlock. A write's
+  timeout starts when it gets its turn; until then the branch shows
+  `write-db (queued)`.
 - **Each step has a timeout.** A hung request is aborted and frees its slot. A
   timed-out database write is also stopped and rolled back, and Postgres
   cancels any single statement that runs past `SYNC_PG_STATEMENT_TIMEOUT_MS`

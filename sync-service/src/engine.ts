@@ -9,6 +9,7 @@ import {
 import { dropStaleFiles, latestFilePerStore, planDeltaFiles, validDeltaCursors } from '../../lib/branches';
 import { ParsedItem, parsePriceItemsXml } from '../../lib/parse';
 import { parseStoresXml } from '../../lib/stores';
+import { Semaphore } from './semaphore';
 import { SyncStage, stageOf, tagStage } from '../../lib/syncFailures';
 import type { BranchWriteResult } from '../../lib/v2Writer';
 import { CircuitBreaker } from './breaker';
@@ -243,6 +244,10 @@ export class Engine {
   readonly now: () => number;
   private readonly onRunFinished?: (run: RunRow) => Promise<void>;
   private current?: { runId: number; promise: Promise<void>; abort: AbortController };
+  /** Every catalog write goes through here: by default one at a time across
+   *  all chains, so writes never lock rows against each other. Downloads and
+   *  parsing stay parallel. A step's timeout starts once it has the slot. */
+  private readonly dbWrites: Semaphore;
 
   constructor(deps: EngineDeps) {
     this.repo = deps.repo;
@@ -254,6 +259,14 @@ export class Engine {
     this.chains = deps.chains;
     this.now = deps.now ?? Date.now;
     this.onRunFinished = deps.onRunFinished;
+    this.dbWrites = new Semaphore(deps.config.dbWriters);
+  }
+
+  /** Runs a catalog write once the writer slot is free. The task shows
+   *  "write-db (queued)" while it waits. */
+  private writeDb<T>(scope: StepScope, fn: () => Promise<T>): Promise<T> {
+    if (scope.taskId != null) this.repo.updateTask(scope.taskId, { current_step: 'write-db (queued)' }, this.now());
+    return this.dbWrites.run(fn, scope.signal);
   }
 
   // ─── Public API ─────────────────────────────────────────────────────────────
@@ -755,7 +768,7 @@ export class Engine {
     }
     try {
       const keep = [...new Set([...ctx.storesFileCodes, ...priceFullCodes])];
-      const result = await this.target.deleteClosedStores(ctx.chain.id, keep);
+      const result = await this.dbWrites.run(() => this.target.deleteClosedStores(ctx.chain.id, keep), ctx.signal);
       if (result.refused) ctx.log.warn(`closed branches not deleted: ${result.refused}`);
       else if (result.deleted.length) {
         ctx.log.info(`deleted ${result.deleted.length} closed branches and their prices`, { stores: result.deleted });
@@ -795,10 +808,10 @@ export class Engine {
     const ids = this.repo.touchedProducts(ctx.job.id);
     if (!ids.length) return undefined;
     try {
-      await this.chainStep(ctx, 'recompute-names', () => this.target.recomputeNames(ids), (n) => ({
+      await this.dbWrites.run(() => this.chainStep(ctx, 'recompute-names', () => this.target.recomputeNames(ids), (n) => ({
         products: ids.length,
         updated: n,
-      }));
+      })), ctx.signal);
       this.repo.clearTouchedProducts(ctx.job.id);
       return undefined;
     } catch (err) {
@@ -1027,7 +1040,7 @@ export class Engine {
       return { status: 'succeeded', itemCount: items.length, metrics };
     }
 
-    const result = await this.step(
+    const result = await this.writeDb(scope, () => this.step(
       scope,
       'write-db',
       async (signal) => {
@@ -1049,7 +1062,7 @@ export class Engine {
       },
       writeMetrics,
       file,
-    );
+    ));
     addWrite(metrics, result);
 
     await this.step(scope, 'finalize', async () => metrics, (m) => ({ ...m }), file);
@@ -1075,7 +1088,7 @@ export class Engine {
         this.repo.skippedStep({ ...stepBase, name: 'write-db', file, now: this.now() }, 'dry run');
         continue;
       }
-      const result = await this.step(
+      const result = await this.writeDb(scope, () => this.step(
         scope,
         'write-db',
         async (signal) => {
@@ -1092,7 +1105,7 @@ export class Engine {
         },
         writeMetrics,
         file,
-      );
+      ));
       addWrite(metrics, result);
       if (result.alreadyApplied) metrics.alreadyApplied = (metrics.alreadyApplied ?? 0) + 1;
     }

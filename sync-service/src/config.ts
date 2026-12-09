@@ -39,6 +39,9 @@ export interface ServiceConfig {
   chains: string[];
   /** Branches processed at once inside one chain. */
   branchConcurrency: number;
+  /** Catalog writes (branch writes, name recomputes, deletions) at once,
+   *  across all chains. 1 = a single writer: writes can't deadlock. */
+  dbWriters: number;
   maxAttempts: number;
   backoffBaseMs: number;
   backoffMaxMs: number;
@@ -128,6 +131,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServiceConfig 
     timezone: env.SYNC_TIMEZONE || 'Asia/Jerusalem',
     chains: (env.SYNC_CHAINS || '').split(',').map((s) => s.trim()).filter(Boolean),
     branchConcurrency: Math.max(1, num(env, 'SYNC_BRANCH_CONCURRENCY', 3)),
+    dbWriters: Math.max(1, num(env, 'SYNC_DB_WRITERS', 1)),
     maxAttempts: Math.max(1, num(env, 'SYNC_MAX_ATTEMPTS', 3)),
     backoffBaseMs: num(env, 'SYNC_BACKOFF_BASE_MS', 2_000),
     backoffMaxMs: num(env, 'SYNC_BACKOFF_MAX_MS', 60_000),

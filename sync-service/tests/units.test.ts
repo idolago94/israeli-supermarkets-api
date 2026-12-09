@@ -258,3 +258,30 @@ test('error messages include the network cause', async () => {
   assert.equal(errorMessage(err), 'fetch failed (SELF_SIGNED_CERT_IN_CHAIN: self-signed certificate in certificate chain)');
   assert.equal(errorMessage(new Error('plain')), 'plain');
 });
+
+test('Semaphore runs at most `limit` tasks at once, in order, and drops aborted waiters', async () => {
+  const { Semaphore } = await import('../src/semaphore');
+  const sem = new Semaphore(1);
+  const order: string[] = [];
+  let active = 0;
+  let maxActive = 0;
+  const task = (name: string, ms: number) => async () => {
+    active++;
+    maxActive = Math.max(maxActive, active);
+    order.push(`start ${name}`);
+    await new Promise((r) => setTimeout(r, ms));
+    active--;
+    return name;
+  };
+  const ctrl = new AbortController();
+  const a = sem.run(task('a', 20));
+  const b = sem.run(task('b', 5), ctrl.signal);
+  const c = sem.run(task('c', 5));
+  assert.equal(sem.waiting, 2);
+  ctrl.abort(new Error('cancelled'));
+  await assert.rejects(b, /cancelled/);
+  assert.deepEqual(await Promise.all([a, c]), ['a', 'c']);
+  assert.equal(maxActive, 1);
+  assert.deepEqual(order, ['start a', 'start c'], 'the aborted waiter never ran');
+  assert.throws(() => new Semaphore(0));
+});
