@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import postgres from 'postgres';
 import { postgresTarget, Target } from '../src/target';
+import { writeBranchFull } from '../../lib/v2Writer';
 
 // Exercises lib/v2Writer.ts against a real Postgres with the catalog v2
 // migrations applied (supabase/migrations/*.sql). Skipped unless
@@ -62,8 +63,59 @@ test('a failing branch write leaves nothing behind', opts, async () => {
   );
   const after = await sql`select count(*)::int as n from prices`;
   assert.equal(after[0].n, before[0].n);
-  const products = await sql`select count(*)::int as n from products where barcode like '200000%'`;
-  assert.equal(products[0].n, 0, 'products rolled back too');
+  const [store] = await sql`select last_price_file from stores where chain_id = ${chain.id} and store_code = '002'`;
+  assert.equal(store?.last_price_file ?? null, null, 'the branch signature is not recorded');
+  // Products are committed before the branch transaction (so concurrent
+  // branches don't hold each other's product locks). Without prices they're
+  // invisible to the read API, which only lists products that have prices.
+});
+
+test('an aborted write stops and rolls back, leaving no open transaction', opts, async () => {
+  const ctrl = new AbortController();
+  ctrl.abort(new Error('step timed out'));
+  await assert.rejects(
+    target.writeBranchFull({
+      chainId: chain.id, storeCode: '210', file: 'PriceFull1-001-210-20261113-030000.gz', size: '1', modified: 'm',
+      items: [item('7000001', 5)], signal: ctrl.signal,
+    }),
+    /step timed out/,
+  );
+  const prices = await sql`select count(*)::int as n from prices pr join stores s on s.id = pr.store_id where s.store_code = '210'`;
+  assert.equal(prices[0].n, 0);
+});
+
+test('a write stuck on a lock is cancelled by the statement timeout', opts, async () => {
+  await target.writeBranchFull({
+    chainId: chain.id, storeCode: '211', file: 'PriceFull1-001-211-20261113-030000.gz', size: '1', modified: 'm',
+    items: [item('7000002', 5)],
+  });
+  // Another writer holds the branch's stores row.
+  let release!: () => void;
+  let held!: () => void;
+  const holding = new Promise<void>((r) => { held = r; });
+  const holder = sql.begin(async (tx) => {
+    await tx`select id from stores where chain_id = ${chain.id} and store_code = '211' for update`;
+    held();
+    await new Promise<void>((r) => { release = r; });
+  });
+  await holding;
+  try {
+    const started = Date.now();
+    await assert.rejects(
+      writeBranchFull(sql, {
+        chainId: chain.id, storeCode: '211', file: 'PriceFull1-001-211-20261114-030000.gz', size: '2', modified: 'm2',
+        items: [item('7000002', 6)], statementTimeoutMs: 500,
+      }),
+      (err: any) => err.code === '57014',
+    );
+    assert.ok(Date.now() - started < 10_000, 'cancelled by the server, not left waiting');
+    const idle = await sql`select count(*)::int as n from pg_stat_activity
+      where datname = current_database() and state = 'idle in transaction' and pid <> pg_backend_pid()`;
+    assert.equal(idle[0].n, 1, 'only the lock holder is left in a transaction');
+  } finally {
+    release();
+    await holder;
+  }
 });
 
 test('writeBranchDelta upserts only listed rows, advances the cursor, never applies twice', opts, async () => {

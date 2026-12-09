@@ -67,9 +67,10 @@ const TRANSIENT_CODES = new Set([
 ]);
 
 /** Postgres SQLSTATEs worth retrying: connection exceptions (08xxx),
- *  serialization failure, deadlock, admin shutdown, too many connections. */
+ *  serialization failure, deadlock, statement timeout or cancel (57014),
+ *  lock not available, admin shutdown, too many connections. */
 function isTransientSqlState(code: string): boolean {
-  return /^08/.test(code) || ['40001', '40P01', '57P01', '57P02', '57P03', '53300'].includes(code);
+  return /^08/.test(code) || ['40001', '40P01', '57014', '55P03', '57P01', '57P02', '57P03', '53300'].includes(code);
 }
 
 function codesOf(err: unknown): string[] {

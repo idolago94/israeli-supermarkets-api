@@ -53,9 +53,16 @@ and logs.
 
 - **Chains run in parallel.** Inside a chain, `SYNC_BRANCH_CONCURRENCY`
   branches run at once (default 3).
-- **Each step has a timeout.** A hung request is aborted and frees its slot.
-- **Each branch is written in one transaction** (`lib/v2Writer.ts`), so either
-  the whole branch lands or none of it does.
+- **Each step has a timeout.** A hung request is aborted and frees its slot. A
+  timed-out database write is also stopped and rolled back, and Postgres
+  cancels any single statement that runs past `SYNC_PG_STATEMENT_TIMEOUT_MS`
+  (default 120 s), so an abandoned write can't keep holding locks.
+- **Each branch's prices are written in one transaction** (`lib/v2Writer.ts`),
+  so either the whole branch lands or none of it does. Its products are
+  upserted just before, in short transactions of their own: products are
+  shared by every branch, and holding their row locks for a whole branch write
+  made concurrent branches wait on each other. A product left without prices
+  by a failed write is invisible to the read API.
 - **Isolation.** A failing branch fails only that branch. A failing login or
   file list fails only that chain. A run ends `succeeded`, `partial` (some
   branches or chains failed), or `failed` (no chain succeeded).
