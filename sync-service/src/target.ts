@@ -32,15 +32,20 @@ export interface Target {
   writeStores(chainId: string, stores: ParsedStore[]): Promise<number>;
   ensureStores(chainId: string, storeCodes: string[]): Promise<void>;
   loadStoreStates(chainId: string): Promise<Map<string, StoreState>>;
-  /** One branch's PriceFull, in one transaction. */
+  /** One branch's PriceFull: products first, then its prices in one transaction. */
   writeBranchFull(input: FullBranchInput): Promise<BranchWriteResult>;
-  /** One branch's Price (delta) file, in one transaction. */
+  /** One branch's Price (delta) file: products first, then its prices in one transaction. */
   writeBranchDelta(input: DeltaBranchInput): Promise<BranchWriteResult>;
   recomputeNames(productIds: number[]): Promise<number>;
   close(): Promise<void>;
 }
 
 export function postgresTarget(connectionString: string): Target {
+  // Server-side cap per statement in a branch write: a statement stuck on a
+  // lock or slow I/O is cancelled by Postgres instead of holding its locks and
+  // connection after the step has timed out. Keep it under the write-db step
+  // timeout.
+  const statementTimeoutMs = Number(process.env.SYNC_PG_STATEMENT_TIMEOUT_MS || 120_000);
   const sql = postgres(connectionString, {
     // Chains × branch concurrency transactions at once, plus headroom.
     max: Number(process.env.SYNC_PG_POOL_SIZE || 16),
@@ -56,8 +61,8 @@ export function postgresTarget(connectionString: string): Target {
     writeStores: (chainId, stores) => writeStores(sql, chainId, stores),
     ensureStores: (chainId, codes) => ensureStoreRows(sql, chainId, codes),
     loadStoreStates: (chainId) => loadStoreRows(sql, chainId),
-    writeBranchFull: (input) => writeBranchFull(sql, input),
-    writeBranchDelta: (input) => writeBranchDelta(sql, input),
+    writeBranchFull: (input) => writeBranchFull(sql, { statementTimeoutMs, ...input }),
+    writeBranchDelta: (input) => writeBranchDelta(sql, { statementTimeoutMs, ...input }),
     recomputeNames: (ids) => recomputeNamesAndKeywords(sql, ids),
     close: () => sql.end({ timeout: 5 }),
   };

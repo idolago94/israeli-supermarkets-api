@@ -321,6 +321,54 @@ async function countPriceChanges(db: Db, storeId: number, rows: PriceRow[]): Pro
 
 // ─── Per-branch atomic writes (local sync service) ────────────────────────────
 
+/** Options every branch write takes, so a stuck or abandoned write can't hold
+ *  locks and connections after its caller gave up on it. */
+export interface WriteControl {
+  /** Aborts the write between statements (the transaction rolls back). */
+  signal?: AbortSignal;
+  /** Postgres-side cap on each statement, so one that hangs (on a lock or on
+   *  slow I/O) is cancelled by the server, not left running. Default 120 s. */
+  statementTimeoutMs?: number;
+}
+
+const DEFAULT_STATEMENT_TIMEOUT_MS = 120_000;
+
+async function limitStatements(tx: Db, control: WriteControl): Promise<void> {
+  const ms = Math.max(1, Math.round(control.statementTimeoutMs ?? DEFAULT_STATEMENT_TIMEOUT_MS));
+  await tx.unsafe(`set local statement_timeout = ${ms}`);
+}
+
+/**
+ * Upserts a branch's products before its own transaction, in short committed
+ * batches (barcode order, so concurrent writers don't deadlock). Products are
+ * shared by every branch of every chain: inside the branch transaction their
+ * row locks would be held until it commits, so concurrent branches queued
+ * behind each other on the shared rows. A product row without prices is
+ * harmless: the read API only lists products that have prices, and the same
+ * happens today when a product's last price is removed.
+ */
+async function upsertProductsCommitted(
+  db: TxDb,
+  items: ParsedItem[],
+  control: WriteControl,
+): Promise<Map<string, number>> {
+  const byBarcode = new Map<string, ParsedItem>();
+  for (const item of items) byBarcode.set(item.code, item);
+  const sorted = [...byBarcode.values()].sort((a, b) => (a.code < b.code ? -1 : a.code > b.code ? 1 : 0));
+
+  const barcodeToId = new Map<string, number>();
+  for (const batch of chunk(sorted, UPSERT_CHUNK_SIZE)) {
+    control.signal?.throwIfAborted();
+    const ids = (await db.begin(async (tx) => {
+      await limitStatements(tx, control);
+      return upsertProducts(tx, batch);
+    })) as Map<string, number>;
+    for (const [barcode, id] of ids) barcodeToId.set(barcode, id);
+  }
+  return barcodeToId;
+}
+
+
 export interface BranchWriteResult {
   storeId: number;
   productIds: number[];
@@ -358,7 +406,7 @@ async function lockStoreRow(db: Db, chainId: string, storeCode: string): Promise
   };
 }
 
-export interface FullBranchInput {
+export interface FullBranchInput extends WriteControl {
   chainId: string;
   storeCode: string;
   file: string;
@@ -369,24 +417,32 @@ export interface FullBranchInput {
 }
 
 /**
- * Writes one branch's PriceFull snapshot in a single transaction: its products,
- * its price rows, removal of rows for items no longer in the file, and the
- * branch's file signature — all of it or none of it. Also moves the branch's
+ * Writes one branch's PriceFull snapshot. Its products are upserted first, in
+ * short transactions of their own (upsertProductsCommitted). Then one
+ * transaction writes its price rows, removes rows for items no longer in the
+ * file, and records the branch's file signature — all of it or none of it. Also moves the branch's
  * delta cursor up to the snapshot's timestamp, since the snapshot already
  * contains every earlier delta. Idempotent: writing the same file twice leaves
  * the same rows.
  */
-export async function writeBranchFull(db: TxDb, input: FullBranchInput): Promise<BranchWriteResult> {
+export async function writeBranchFull(db: Db & TxDb, input: FullBranchInput): Promise<BranchWriteResult> {
   if (!input.items.length) throw new Error(`refusing to write an empty PriceFull for store ${input.storeCode}`);
   const ts = fileTimestamp(input.file) || null;
 
+  const barcodeToId = await upsertProductsCommitted(db, input.items, input);
+
   return (await db.begin(async (tx) => {
+    const check = () => input.signal?.throwIfAborted();
+    await limitStatements(tx, input);
     const store = await lockStoreRow(tx, input.chainId, input.storeCode);
-    const barcodeToId = await upsertProducts(tx, input.items);
+    check();
     const rows = priceRowsFor(input.items, store.id, barcodeToId);
     const priceChanges = await countPriceChanges(tx, store.id, rows);
+    check();
     await upsertPrices(tx, rows);
+    check();
     const rowsDeleted = await deleteStalePrices(tx, store.id, rows.map((r) => r.product_id));
+    check();
     await tx`
       update stores set
         last_price_file = ${input.file},
@@ -410,7 +466,7 @@ export async function writeBranchFull(db: TxDb, input: FullBranchInput): Promise
   })) as BranchWriteResult;
 }
 
-export interface DeltaBranchInput {
+export interface DeltaBranchInput extends WriteControl {
   chainId: string;
   storeCode: string;
   file: string;
@@ -421,25 +477,39 @@ export interface DeltaBranchInput {
 }
 
 /**
- * Applies one intraday Price file to one branch in a single transaction: an
+ * Applies one intraday Price file to one branch. Its products are upserted
+ * first, in short transactions of their own; then one transaction applies an
  * upsert of only the rows in the file (unlike a full snapshot, a barcode
  * missing from a delta is not deleted) and the branch's delta cursor. The
  * cursor is re-checked under the row lock, so a file that was committed just
  * before a crash is not applied twice when the task is retried.
  */
-export async function writeBranchDelta(db: TxDb, input: DeltaBranchInput): Promise<BranchWriteResult> {
+export async function writeBranchDelta(db: Db & TxDb, input: DeltaBranchInput): Promise<BranchWriteResult> {
   const ts = fileTimestamp(input.file);
   if (!ts) throw new Error(`delta file name has no timestamp: ${input.file}`);
 
+  // Products first, in their own short transactions (see upsertProductsCommitted).
+  // Skip them for a file that's already applied: a cheap read, no locks.
+  const [cursor] = await db<{ last_delta_ts: string | null }[]>`
+    select last_delta_ts from stores where chain_id = ${input.chainId} and store_code = ${input.storeCode}
+  `;
+  const appliedAlready = !input.force && !!cursor?.last_delta_ts && cursor.last_delta_ts >= ts;
+  const barcodeToId = appliedAlready ? new Map<string, number>() : await upsertProductsCommitted(db, input.items, input);
+
   return (await db.begin(async (tx) => {
+    const check = () => input.signal?.throwIfAborted();
+    await limitStatements(tx, input);
     const store = await lockStoreRow(tx, input.chainId, input.storeCode);
+    // Re-checked under the row lock: the authoritative test.
     if (!input.force && store.lastDeltaTs && store.lastDeltaTs >= ts) {
       return { storeId: store.id, productIds: [], rowsWritten: 0, rowsDeleted: 0, priceChanges: 0, alreadyApplied: true };
     }
-    const barcodeToId = await upsertProducts(tx, input.items);
+    check();
     const rows = priceRowsFor(input.items, store.id, barcodeToId);
     const priceChanges = await countPriceChanges(tx, store.id, rows);
+    check();
     await upsertPrices(tx, rows);
+    check();
     await tx`
       update stores set
         last_delta_file = case when last_delta_ts is null or last_delta_ts < ${ts} then ${input.file} else last_delta_file end,

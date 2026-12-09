@@ -992,7 +992,7 @@ export class Engine {
     const result = await this.step(
       scope,
       'write-db',
-      async () => {
+      async (signal) => {
         const r = await this.target.writeBranchFull({
           chainId: ctx.chain.id,
           storeCode: task.store_code,
@@ -1000,6 +1000,9 @@ export class Engine {
           size: meta.size,
           modified: meta.modified,
           items,
+          // A timed-out or cancelled step stops the write and rolls it back,
+          // instead of leaving it running with its locks held.
+          signal,
         });
         // Recorded right after the commit: a crash before finalize still
         // gets these names recomputed.
@@ -1037,13 +1040,14 @@ export class Engine {
       const result = await this.step(
         scope,
         'write-db',
-        async () => {
+        async (signal) => {
           const r = await this.target.writeBranchDelta({
             chainId: ctx.chain.id,
             storeCode: task.store_code,
             file,
             items,
             force: !!task.replay_of,
+            signal,
           });
           this.repo.addTouchedProducts(ctx.job.id, r.productIds);
           return r;
