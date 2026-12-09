@@ -53,6 +53,12 @@ and logs.
 
 - **Chains run in parallel.** Inside a chain, `SYNC_BRANCH_CONCURRENCY`
   branches run at once (default 3).
+- **Unchanged branches cost almost nothing.** A branch whose PriceFull has the
+  same signature (HEAD size and date) as last time is skipped before
+  downloading. Chains also republish identical files under new names, so after
+  parsing, the branch's items are hashed and compared with
+  `stores.last_price_hash`. If they match, only the new file name is recorded,
+  and no price is re-checked or rewritten.
 - **One writer.** Downloads and parsing run in parallel, but every catalog
   write (branch writes, name recomputes, closed-branch deletion) goes through
   a single writer, in arrival order (`SYNC_DB_WRITERS`, default 1). Two writes

@@ -54,6 +54,8 @@ export interface StoreRow {
   lastPriceModified: string | null;
   /** fileTimestamp() of the newest delta (or full) file applied to this branch. */
   lastDeltaTs: string | null;
+  /** Hash of the items the last full snapshot wrote (see branchContentHash). */
+  lastPriceHash: string | null;
 }
 
 export async function loadStoreRows(db: Db, chainId: string): Promise<Map<string, StoreRow>> {
@@ -65,9 +67,10 @@ export async function loadStoreRows(db: Db, chainId: string): Promise<Map<string
       last_price_size: string | null;
       last_price_modified: string | null;
       last_delta_ts: string | null;
+      last_price_hash: string | null;
     }[]
   >`
-    select id, store_code, last_price_file, last_price_size, last_price_modified, last_delta_ts
+    select id, store_code, last_price_file, last_price_size, last_price_modified, last_delta_ts, last_price_hash
     from stores where chain_id = ${chainId}
   `;
   const map = new Map<string, StoreRow>();
@@ -78,6 +81,7 @@ export async function loadStoreRows(db: Db, chainId: string): Promise<Map<string
       lastPriceSize: r.last_price_size,
       lastPriceModified: r.last_price_modified,
       lastDeltaTs: r.last_delta_ts,
+      lastPriceHash: r.last_price_hash,
     });
   }
   return map;
@@ -501,9 +505,10 @@ async function lockStoreRow(db: Db, chainId: string, storeCode: string): Promise
       last_price_size: string | null;
       last_price_modified: string | null;
       last_delta_ts: string | null;
+      last_price_hash: string | null;
     }[]
   >`
-    select id, last_price_file, last_price_size, last_price_modified, last_delta_ts
+    select id, last_price_file, last_price_size, last_price_modified, last_delta_ts, last_price_hash
     from stores where chain_id = ${chainId} and store_code = ${storeCode}
     for update
   `;
@@ -513,6 +518,7 @@ async function lockStoreRow(db: Db, chainId: string, storeCode: string): Promise
     lastPriceSize: row.last_price_size,
     lastPriceModified: row.last_price_modified,
     lastDeltaTs: row.last_delta_ts,
+    lastPriceHash: row.last_price_hash,
   };
 }
 
@@ -524,6 +530,9 @@ export interface FullBranchInput extends WriteControl {
   size: string;
   modified: string;
   items: ParsedItem[];
+  /** Hash of `items` (branchContentHash), recorded so an identical later
+   *  file can skip the write. */
+  contentHash?: string;
 }
 
 /**
@@ -558,6 +567,7 @@ export async function writeBranchFull(db: Db & TxDb, input: FullBranchInput): Pr
         last_price_file = ${input.file},
         last_price_size = ${input.size},
         last_price_modified = ${input.modified},
+        last_price_hash = ${input.contentHash ?? null},
         last_delta_ts = case
           when ${ts}::text is null then last_delta_ts
           when last_delta_ts is null or last_delta_ts < ${ts}::text then ${ts}::text
@@ -574,6 +584,43 @@ export async function writeBranchFull(db: Db & TxDb, input: FullBranchInput): Pr
       priceChanges,
     };
   })) as BranchWriteResult;
+}
+
+export interface UnchangedBranchInput {
+  chainId: string;
+  storeCode: string;
+  file: string;
+  size: string;
+  modified: string;
+  /** The hash the branch's stored content must still have. */
+  contentHash: string;
+}
+
+/**
+ * Records a new PriceFull file for a branch whose content is identical to what
+ * was last written (same branchContentHash): its file signature, and its delta
+ * cursor moved up to the file's timestamp, exactly as writeBranchFull would,
+ * without touching a single price. Returns false, changing nothing, if the
+ * branch's stored hash is no longer `contentHash` (then write it in full).
+ */
+export async function recordUnchangedBranchFull(db: Db, input: UnchangedBranchInput): Promise<boolean> {
+  const ts = fileTimestamp(input.file) || null;
+  const rows = await db`
+    update stores set
+      last_price_file = ${input.file},
+      last_price_size = ${input.size},
+      last_price_modified = ${input.modified},
+      last_delta_ts = case
+        when ${ts}::text is null then last_delta_ts
+        when last_delta_ts is null or last_delta_ts < ${ts}::text then ${ts}::text
+        else last_delta_ts
+      end,
+      updated_at = now()
+    where chain_id = ${input.chainId} and store_code = ${input.storeCode}
+      and last_price_hash = ${input.contentHash}
+    returning id
+  `;
+  return rows.length > 0;
 }
 
 export interface DeltaBranchInput extends WriteControl {

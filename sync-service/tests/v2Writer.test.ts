@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import postgres from 'postgres';
 import { postgresTarget, Target } from '../src/target';
-import { deleteClosedStores, deleteOrphanProducts, writeBranchFull } from '../../lib/v2Writer';
+import { deleteClosedStores, deleteOrphanProducts, recordUnchangedBranchFull, writeBranchFull } from '../../lib/v2Writer';
 
 // Exercises lib/v2Writer.ts against a real Postgres with the catalog v2
 // migrations applied (supabase/migrations/*.sql). Skipped unless
@@ -47,7 +47,7 @@ test('writeBranchFull writes a branch atomically and removes items no longer lis
   const states = await target.loadStoreStates(chain.id);
   assert.deepEqual(states.get('001'), {
     id: states.get('001')!['id' as never],
-    lastPriceFile: file, lastPriceSize: '11', lastPriceModified: 'm2', lastDeltaTs: '20261113030000',
+    lastPriceFile: file, lastPriceSize: '11', lastPriceModified: 'm2', lastDeltaTs: '20261113030000', lastPriceHash: null,
   });
 });
 
@@ -300,4 +300,24 @@ test('recomputeNames does not deadlock with a branch price write referencing the
   const [b, r] = await Promise.allSettled([branch, recompute]);
   assert.equal(b.status, 'fulfilled', b.status === 'rejected' ? String(b.reason) : '');
   assert.equal(r.status, 'fulfilled', r.status === 'rejected' ? String(r.reason) : '');
+});
+
+test('recordUnchangedBranchFull records the new file only while the stored hash matches', opts, async () => {
+  await target.writeBranchFull({
+    chainId: chain.id, storeCode: '260', file: 'PriceFull1-001-260-20261113-030000.gz', size: '1', modified: 'm',
+    items: [item('9400001', 5)], contentHash: 'h1',
+  });
+  const state = async () => (await target.loadStoreStates(chain.id)).get('260')!;
+  assert.equal((await state()).lastPriceHash, 'h1');
+
+  const next = { chainId: chain.id, storeCode: '260', file: 'PriceFull1-001-260-20261114-030000.gz', size: '2', modified: 'm2' };
+  assert.equal(await recordUnchangedBranchFull(sql, { ...next, contentHash: 'other' }), false, 'hash mismatch: nothing recorded');
+  assert.equal((await state()).lastPriceFile, 'PriceFull1-001-260-20261113-030000.gz');
+
+  assert.equal(await recordUnchangedBranchFull(sql, { ...next, contentHash: 'h1' }), true);
+  const s = await state();
+  assert.equal(s.lastPriceFile, next.file);
+  assert.equal(s.lastPriceSize, '2');
+  assert.equal(s.lastDeltaTs, '20261114030000');
+  assert.equal(s.lastPriceHash, 'h1');
 });

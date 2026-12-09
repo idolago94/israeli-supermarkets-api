@@ -141,7 +141,12 @@ test('an unchanged branch (same HEAD signature) is skipped without a download', 
   const runId = h.engine.startRun({ type: 'full', trigger: 'manual', params: { chains: ['chain_a'] } });
   await h.engine.idle();
 
-  assert.deepEqual(statusesByStore(h, runId), { 'chain_a/001': 'skipped', 'chain_a/002': 'succeeded' });
+  // 001: same signature, skipped before downloading. 002: new signature, so
+  // it's downloaded, but its items are the same, so the write is skipped too.
+  assert.deepEqual(statusesByStore(h, runId), { 'chain_a/001': 'skipped', 'chain_a/002': 'skipped' });
+  const reasons = Object.fromEntries(h.repo.tasksForRun(runId).map((t) => [t.store_code, t.skip_reason]));
+  assert.match(reasons['001'] ?? '', /same HEAD signature/);
+  assert.match(reasons['002'] ?? '', /unchanged content/);
   // One branch file + the Stores file.
   assert.equal(h.portal.calls.download - downloadsBefore, 2);
   assert.equal(h.repo.getRun(runId)!.status, 'succeeded');
@@ -453,4 +458,43 @@ test('with SYNC_DB_WRITERS above 1, writes may overlap', async () => {
   await h.engine.startRun({ type: 'full', trigger: 'manual' });
   await h.engine.idle();
   assert.ok(h.target.maxActiveWrites > 1);
+});
+
+test('a branch republished with the same content records the new file without rewriting prices', async () => {
+  const h = harness();
+  publishChain(h, CHAIN_A, NO_A, ['001', '002']);
+  publishChain(h, CHAIN_B, NO_B, ['010']);
+  await h.engine.startRun({ type: 'full', trigger: 'manual' });
+  await h.engine.idle();
+  assert.equal(h.target.fullWrites.length, 3);
+  assert.ok(h.target.fullWrites.every((w) => typeof w.contentHash === 'string' && w.contentHash.length === 64));
+
+  // Next day: every file is republished under a new name. 001 is identical,
+  // 002 has a changed price.
+  h.portal.addFile(CHAIN_A.username, fullName(NO_A, '001', '20261114-030000'), gz(priceXml('001', 150)));
+  h.portal.addFile(CHAIN_A.username, fullName(NO_A, '002', '20261114-030000'), gz(priceXml('002', 150, (i) => 6 + (i % 50))));
+  h.portal.addFile(CHAIN_B.username, fullName(NO_B, '010', '20261114-030000'), gz(priceXml('010', 150)));
+  const runId = h.engine.startRun({ type: 'full', trigger: 'manual' });
+  await h.engine.idle();
+
+  assert.equal(h.repo.getRun(runId)!.status, 'succeeded');
+  const tasks = h.repo.tasksForRun(runId);
+  const status = Object.fromEntries(tasks.map((t) => [`${t.chain_id}/${t.store_code}`, `${t.status}:${t.skip_reason ?? ''}`]));
+  assert.match(status['chain_a/001'], /^skipped:unchanged content/);
+  assert.equal(status['chain_a/002'], 'succeeded:', 'a real change is written');
+  assert.match(status['chain_b/010'], /^skipped:unchanged content/);
+  assert.equal(h.target.fullWrites.length, 4, 'only 002 was written again');
+  assert.deepEqual(h.target.unchangedRecords.map((r) => r.storeCode).sort(), ['001', '010']);
+  const a001 = h.target.stores.get('chain_a')!.get('001')!;
+  assert.equal(a001.lastPriceFile, fullName(NO_A, '001', '20261114-030000'), 'the new file is recorded');
+  assert.equal(a001.lastDeltaTs, '20261114030000', 'and the delta cursor moves up to it');
+});
+
+test('branchContentHash ignores item order but not prices', async () => {
+  const { branchContentHash } = await import('../src/engine');
+  const a = { code: '1', name: 'א', price: 5 };
+  const b = { code: '2', name: 'ב', price: 6 };
+  assert.equal(branchContentHash([a, b]), branchContentHash([b, a]));
+  assert.notEqual(branchContentHash([a, b]), branchContentHash([a, { ...b, price: 7 }]));
+  assert.notEqual(branchContentHash([a, b]), branchContentHash([a]));
 });

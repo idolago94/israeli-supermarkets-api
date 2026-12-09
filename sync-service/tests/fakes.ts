@@ -4,7 +4,7 @@ import { join } from 'path';
 import { gzipSync } from 'zlib';
 import { CerberusHttpError, CerberusSessionExpiredError, ChainConfig, fileTimestamp } from '../../lib/cerberus';
 import type { ParsedStore } from '../../lib/stores';
-import type { BranchWriteResult, DeltaBranchInput, FullBranchInput } from '../../lib/v2Writer';
+import type { BranchWriteResult, DeltaBranchInput, FullBranchInput, UnchangedBranchInput } from '../../lib/v2Writer';
 import { loadConfig, ServiceConfig } from '../src/config';
 import { openDb } from '../src/db';
 import { Engine } from '../src/engine';
@@ -145,7 +145,7 @@ export class FakeTarget implements Target {
     if (!this.stores.has(chainId)) this.stores.set(chainId, new Map());
     const m = this.stores.get(chainId)!;
     if (!m.has(code)) {
-      m.set(code, { name: code, prices: new Map(), lastPriceFile: null, lastPriceSize: null, lastPriceModified: null, lastDeltaTs: null });
+      m.set(code, { name: code, prices: new Map(), lastPriceFile: null, lastPriceSize: null, lastPriceModified: null, lastDeltaTs: null, lastPriceHash: null });
     }
     return m.get(code)!;
   }
@@ -176,7 +176,7 @@ export class FakeTarget implements Target {
   async loadStoreStates(chainId: string): Promise<Map<string, StoreState>> {
     const out = new Map<string, StoreState>();
     for (const [code, s] of this.stores.get(chainId) ?? []) {
-      out.set(code, { lastPriceFile: s.lastPriceFile, lastPriceSize: s.lastPriceSize, lastPriceModified: s.lastPriceModified, lastDeltaTs: s.lastDeltaTs });
+      out.set(code, { lastPriceFile: s.lastPriceFile, lastPriceSize: s.lastPriceSize, lastPriceModified: s.lastPriceModified, lastDeltaTs: s.lastDeltaTs, lastPriceHash: s.lastPriceHash });
     }
     return out;
   }
@@ -194,6 +194,19 @@ export class FakeTarget implements Target {
     }
   }
 
+  unchangedRecords: UnchangedBranchInput[] = [];
+  async recordUnchangedBranchFull(input: UnchangedBranchInput): Promise<boolean> {
+    const s = this.store(input.chainId, input.storeCode);
+    if (s.lastPriceHash !== input.contentHash) return false;
+    s.lastPriceFile = input.file;
+    s.lastPriceSize = input.size;
+    s.lastPriceModified = input.modified;
+    const ts = fileTimestamp(input.file);
+    if (ts && (!s.lastDeltaTs || s.lastDeltaTs < ts)) s.lastDeltaTs = ts;
+    this.unchangedRecords.push(input);
+    return true;
+  }
+
   async writeBranchFull(input: FullBranchInput): Promise<BranchWriteResult> {
     await this.trackWrite();
     this.maybeFail(`${input.chainId}/${input.storeCode}`);
@@ -206,6 +219,7 @@ export class FakeTarget implements Target {
     s.lastPriceFile = input.file;
     s.lastPriceSize = input.size;
     s.lastPriceModified = input.modified;
+    s.lastPriceHash = input.contentHash ?? null;
     const ts = fileTimestamp(input.file);
     if (ts && (!s.lastDeltaTs || s.lastDeltaTs < ts)) s.lastDeltaTs = ts;
     this.fullWrites.push(input);

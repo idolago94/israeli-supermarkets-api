@@ -10,6 +10,7 @@ import { dropStaleFiles, latestFilePerStore, planDeltaFiles, validDeltaCursors }
 import { ParsedItem, parsePriceItemsXml } from '../../lib/parse';
 import { parseStoresXml } from '../../lib/stores';
 import { Semaphore } from './semaphore';
+import { createHash } from 'crypto';
 import { SyncStage, stageOf, tagStage } from '../../lib/syncFailures';
 import type { BranchWriteResult } from '../../lib/v2Writer';
 import { CircuitBreaker } from './breaker';
@@ -227,6 +228,20 @@ function raceAbort<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
       },
     );
   });
+}
+
+/** A hash of a branch's parsed items, independent of their order in the file.
+ *  Two PriceFull files with the same items, names and prices hash the same,
+ *  whatever their file name or timestamp. */
+export function branchContentHash(items: ParsedItem[]): string {
+  const hash = createHash('sha256').update('items-v1\n');
+  const sorted = [...items].sort((a, b) => (a.code < b.code ? -1 : a.code > b.code ? 1 : 0));
+  for (const item of sorted) {
+    const keys = Object.keys(item).sort() as (keyof ParsedItem)[];
+    hash.update(JSON.stringify(keys.map((k) => [k, item[k] ?? null])));
+    hash.update('\n');
+  }
+  return hash.digest('hex');
 }
 
 function emptyMetrics(): TaskMetrics {
@@ -1040,6 +1055,39 @@ export class Engine {
       return { status: 'succeeded', itemCount: items.length, metrics };
     }
 
+    // Same items and prices as the last write (a file republished under a new
+    // name)? Then only record the new file: no price is re-checked or written.
+    const contentHash = branchContentHash(items);
+    const stored = (await ctx.states()).get(task.store_code);
+    if (stored?.lastPriceHash === contentHash && !task.force && !task.recovered && !task.replay_of) {
+      const recorded = await this.writeDb(scope, () => this.step(
+        scope,
+        'write-db',
+        () => this.target.recordUnchangedBranchFull({
+          chainId: ctx.chain.id,
+          storeCode: task.store_code,
+          file,
+          size: meta.size,
+          modified: meta.modified,
+          contentHash,
+        }),
+        (ok) => ({ unchangedContent: ok }),
+        file,
+      ));
+      if (recorded) {
+        await this.step(scope, 'finalize', async () => metrics, (m) => ({ ...m }), file);
+        return {
+          status: 'skipped',
+          skipReason: 'unchanged content (same items and prices)',
+          itemCount: items.length,
+          headSize: meta.size,
+          headModified: meta.modified,
+          metrics,
+        };
+      }
+      // The stored hash changed under us: fall through to a full write.
+    }
+
     const result = await this.writeDb(scope, () => this.step(
       scope,
       'write-db',
@@ -1051,6 +1099,7 @@ export class Engine {
           size: meta.size,
           modified: meta.modified,
           items,
+          contentHash,
           // A timed-out or cancelled step stops the write and rolls it back,
           // instead of leaving it running with its locks held.
           signal,
