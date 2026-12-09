@@ -222,6 +222,20 @@ export class FakeTarget implements Target {
     this.recomputed.push(ids);
     return ids.length;
   }
+  closedStores: { chainId: string; keep: string[] }[] = [];
+  async deleteClosedStores(chainId: string, keepCodes: string[]): Promise<{ deleted: string[]; refused?: string }> {
+    this.closedStores.push({ chainId, keep: [...keepCodes].sort() });
+    const m = this.stores.get(chainId);
+    if (!m) return { deleted: [] };
+    const deleted = [...m.keys()].filter((code) => !keepCodes.includes(code)).sort();
+    for (const code of deleted) m.delete(code);
+    return { deleted };
+  }
+  orphanCleanups = 0;
+  async deleteOrphanProducts(): Promise<number> {
+    this.orphanCleanups++;
+    return 0;
+  }
   async close(): Promise<void> {}
 }
 

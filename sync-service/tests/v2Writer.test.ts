@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import postgres from 'postgres';
 import { postgresTarget, Target } from '../src/target';
-import { writeBranchFull } from '../../lib/v2Writer';
+import { deleteClosedStores, deleteOrphanProducts, writeBranchFull } from '../../lib/v2Writer';
 
 // Exercises lib/v2Writer.ts against a real Postgres with the catalog v2
 // migrations applied (supabase/migrations/*.sql). Skipped unless
@@ -186,4 +186,87 @@ test('recomputeNames does not deadlock with a branch write holding the same prod
   const [b, r] = await Promise.allSettled([branch, recompute]);
   assert.equal(b.status, 'fulfilled', b.status === 'rejected' ? String(b.reason) : '');
   assert.equal(r.status, 'fulfilled', r.status === 'rejected' ? String(r.reason) : '');
+});
+
+test('writing the same products again leaves their rows untouched', opts, async () => {
+  const items = [item('8000001', 5, 'קפה'), item('8000002', 6, 'תה')];
+  const write = (code: string, size: string) => target.writeBranchFull({
+    chainId: chain.id, storeCode: code, file: `PriceFull1-001-${code}-20261113-030000.gz`, size, modified: 'm', items,
+  });
+  await write('220', '1');
+  const ids = (await sql`select id from products where barcode in ('8000001', '8000002') order by id`).map((r) => r.id as number);
+  await target.recomputeNames(ids);
+  const versions = async () =>
+    (await sql`select barcode, xmin::text as v from products where barcode in ('8000001', '8000002') order by barcode`)
+      .map((r) => `${r.barcode}:${r.v}`);
+  const before = await versions();
+
+  // Another branch with the same products, then a recompute: nothing changed.
+  const r = await write('221', '1');
+  assert.equal(r.rowsWritten, 2, 'prices still written, with the right product ids');
+  assert.equal(await target.recomputeNames(ids), 0, 'no product needed a new name');
+  assert.deepEqual(await versions(), before, 'no product row was rewritten');
+  const priceVersion = async () =>
+    (await sql`select pr.xmin::text as v from prices pr join stores s on s.id = pr.store_id
+      join products p on p.id = pr.product_id where s.store_code = '221' and p.barcode = '8000001'`)[0].v;
+  const priceBefore = await priceVersion();
+  await target.writeBranchFull({
+    chainId: chain.id, storeCode: '221', file: 'PriceFull1-001-221-20261114-030000.gz', size: '2', modified: 'm2', items,
+  });
+  assert.equal(await priceVersion(), priceBefore, 'an unchanged price row was not rewritten');
+
+  // A real change is still written.
+  await target.writeBranchFull({
+    chainId: chain.id, storeCode: '222', file: 'PriceFull1-001-222-20261113-030000.gz', size: '1', modified: 'm',
+    items: [{ ...item('8000001', 5, 'קפה'), brand: 'עלית' }],
+  });
+  const [p] = await sql`select brand from products where barcode = '8000001'`;
+  assert.equal(p.brand, 'עלית');
+});
+
+test('deleteOrphanProducts removes products no store sells', opts, async () => {
+  await target.writeBranchFull({
+    chainId: chain.id, storeCode: '230', file: 'PriceFull1-001-230-20261113-030000.gz', size: '1', modified: 'm',
+    items: [item('9000001', 5), item('9000002', 6), item('9000003', 7)],
+  });
+  // The next snapshot drops two of them: their last prices are removed.
+  await target.writeBranchFull({
+    chainId: chain.id, storeCode: '230', file: 'PriceFull1-001-230-20261114-030000.gz', size: '2', modified: 'm2',
+    items: [item('9000001', 5)],
+  });
+  await sql`update products set departments = array['dairy'] where barcode = '9000003'`;
+
+  const deleted = await deleteOrphanProducts(sql, 1);
+  assert.ok(deleted >= 1);
+  const left = (await sql`select barcode from products where barcode like '900000%' order by barcode`).map((r) => r.barcode);
+  assert.deepEqual(left, ['9000001'], 'still sold: kept; no longer sold: deleted, departments or not');
+  const orphans = await sql`select count(*)::int as n from products p
+    where not exists (select 1 from prices pr where pr.product_id = p.id)`;
+  assert.equal(orphans[0].n, 0, 'batches continue until none are left');
+});
+
+test('deleteClosedStores deletes branches missing from the listings, with their prices', opts, async () => {
+  const closedChain = { id: 'closing_chain', nameHe: 'סגירות', username: 'closing' };
+  await target.upsertChain(closedChain);
+  const codes = Array.from({ length: 10 }, (_, i) => String(300 + i));
+  for (const code of codes) {
+    await target.writeBranchFull({
+      chainId: closedChain.id, storeCode: code, file: `PriceFull1-001-${code}-20261113-030000.gz`, size: '1', modified: 'm',
+      items: [item('9100001', 5)],
+    });
+  }
+  // One branch closed: it's in neither listing.
+  const r = await deleteClosedStores(sql, closedChain.id, codes.filter((c) => c !== '305'));
+  assert.deepEqual(r, { deleted: ['305'] });
+  const left = (await sql`select store_code from stores where chain_id = ${closedChain.id} order by store_code`).map((x) => x.store_code);
+  assert.deepEqual(left, codes.filter((c) => c !== '305'));
+  const prices = await sql`select count(*)::int as n from prices pr join stores s on s.id = pr.store_id where s.chain_id = ${closedChain.id}`;
+  assert.equal(prices[0].n, 9, 'its prices went with it');
+
+  // A listing missing most branches looks broken: nothing is deleted.
+  const refused = await deleteClosedStores(sql, closedChain.id, ['300']);
+  assert.deepEqual(refused.deleted, []);
+  assert.match(refused.refused ?? '', /8 of 9 branches/);
+  assert.deepEqual((await deleteClosedStores(sql, closedChain.id, [])).deleted, []);
+  assert.equal((await sql`select count(*)::int as n from stores where chain_id = ${closedChain.id}`)[0].n, 9);
 });

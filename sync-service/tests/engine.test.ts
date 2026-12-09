@@ -43,6 +43,7 @@ test('full run: every branch of every chain is written, one transaction per bran
   );
   assert.equal(h.target.recomputed.length, 2);
   assert.equal(h.repo.touchedProducts(chainA.id).length, 0, 'cleared after the recompute');
+  assert.equal(h.target.orphanCleanups, 1, 'products no store sells are deleted once, after the run');
   // Raw files kept for replay.
   assert.equal(h.repo.rawFilesForTask(task.id).length, 1);
   assert.deepEqual(h.finished, [runId]);
@@ -410,4 +411,21 @@ test('logs are linked to the run, chain, branch and step', async () => {
   const logs = h.repo.queryLogs({ taskId: task.id, level: 'warn' });
   assert.ok(logs.some((l) => l.step_name === 'decompress' && l.chain_id === 'chain_a' && l.run_id === runId));
   assert.ok(h.repo.queryLogs({ runId, q: 'branch failed' }).length >= 1);
+});
+
+test('a full run deletes branches that are in neither the Stores file nor the PriceFull listing', async () => {
+  const h = harness();
+  publishChain(h, CHAIN_A, NO_A, ['001', '002', '003', '004', '005', '006']);
+  publishChain(h, CHAIN_B, NO_B, ['010']);
+  // A branch that was written before, then closed.
+  await h.target.writeBranchFull({ chainId: 'chain_a', storeCode: '099', file: 'x', size: '1', modified: 'm', items: [] });
+
+  const runId = h.engine.startRun({ type: 'full', trigger: 'manual' });
+  await h.engine.idle();
+
+  assert.equal(h.repo.getRun(runId)!.status, 'succeeded');
+  const call = h.target.closedStores.find((c) => c.chainId === 'chain_a')!;
+  assert.deepEqual(call.keep, ['001', '002', '003', '004', '005', '006']);
+  assert.ok(!h.target.stores.get('chain_a')!.has('099'), 'the closed branch is gone');
+  assert.ok(h.target.stores.get('chain_a')!.has('001'));
 });

@@ -118,6 +118,46 @@ export async function writeStores(db: Db, chainId: string, list: ParsedStore[]):
  * publishes both, but a price row can't exist without a stores.id to point
  * at. Existing rows are left untouched.
  */
+export interface ClosedStoresResult {
+  /** Store codes deleted, with their prices. */
+  deleted: string[];
+  /** Set when nothing was deleted because too many would have been. */
+  refused?: string;
+}
+
+/**
+ * Deletes a chain's branches that have closed: in neither its latest Stores
+ * file nor its current PriceFull listing (`keepCodes`, the union of both).
+ * Their price rows go with them (on delete cascade). Products left without
+ * prices are removed by deleteOrphanProducts.
+ *
+ * A truncated or broken listing must not wipe a chain, so nothing is deleted
+ * when more than `maxShare` of the chain's branches would go, or when
+ * `keepCodes` is empty.
+ */
+export async function deleteClosedStores(
+  db: Db,
+  chainId: string,
+  keepCodes: string[],
+  maxShare = 0.2,
+): Promise<ClosedStoresResult> {
+  if (!keepCodes.length) return { deleted: [], refused: 'no branches listed' };
+  const rows = await db<{ store_code: string; closed: boolean }[]>`
+    select store_code, not (store_code = any(${keepCodes})) as closed
+    from stores where chain_id = ${chainId}
+  `;
+  const closed = rows.filter((r) => r.closed).map((r) => r.store_code).sort();
+  if (!closed.length) return { deleted: [] };
+  if (closed.length > rows.length * maxShare) {
+    return {
+      deleted: [],
+      refused: `${closed.length} of ${rows.length} branches are missing from the listings (over ${Math.round(maxShare * 100)}%)`,
+    };
+  }
+  await db`delete from stores where chain_id = ${chainId} and store_code = any(${closed})`;
+  return { deleted: closed };
+}
+
 export async function ensureStoreRows(db: Db, chainId: string, storeCodes: string[]): Promise<void> {
   if (!storeCodes.length) return;
   for (const batch of chunk(storeCodes, UPSERT_CHUNK_SIZE)) {
@@ -180,9 +220,33 @@ export async function upsertProducts(db: Db, items: ParsedItem[]): Promise<Map<s
         measure_qty_in_package = coalesce(excluded.measure_qty_in_package, products.measure_qty_in_package),
         measure_is_weighted = coalesce(excluded.measure_is_weighted, products.measure_is_weighted),
         updated_at = now()
+      -- Only rewrite a row whose fields actually change. Nearly every product
+      -- is unchanged from branch to branch; rewriting it anyway left a dead
+      -- row version per product per branch, and bloated the table.
+      where (
+        products.brand, products.unit_qty, products.measure_unit_qty, products.measure_quantity,
+        products.measure_unit_of_measure, products.measure_qty_in_package, products.measure_is_weighted
+      ) is distinct from (
+        coalesce(excluded.brand, products.brand),
+        coalesce(excluded.unit_qty, products.unit_qty),
+        coalesce(excluded.measure_unit_qty, products.measure_unit_qty),
+        coalesce(excluded.measure_quantity, products.measure_quantity),
+        coalesce(excluded.measure_unit_of_measure, products.measure_unit_of_measure),
+        coalesce(excluded.measure_qty_in_package, products.measure_qty_in_package),
+        coalesce(excluded.measure_is_weighted, products.measure_is_weighted)
+      )
       returning id, barcode
     `;
     for (const r of result) barcodeToId.set(r.barcode, r.id);
+
+    // Rows left as they were aren't returned: look their ids up.
+    const missing = batch.map((item) => item.code).filter((code) => !barcodeToId.has(code));
+    if (missing.length) {
+      const existing = await db<{ id: number; barcode: string }[]>`
+        select id, barcode from products where barcode = any(${missing})
+      `;
+      for (const r of existing) barcodeToId.set(r.barcode, r.id);
+    }
   }
   return barcodeToId;
 }
@@ -191,7 +255,7 @@ export async function upsertProducts(db: Db, items: ParsedItem[]): Promise<Map<s
  * Recomputes `name`/`name_lower` (shortest item_name across every store that
  * carries the product — pickCanonicalName, same rule as v1) and `keywords`
  * (union of generateKeywords over every one of those names) for a batch of
- * products, from their current `prices` rows. Run once per unique product
+ * products, from their current `prices` rows. Returns how many changed. Run once per unique product
  * touched in a sync, after all of that sync's price rows are written — not
  * per store — so a product carried by 90 branches gets recomputed once, not
  * 90 times.
@@ -213,6 +277,7 @@ export async function recomputeNamesAndKeywords(db: TxDb, productIds: number[]):
 
       const rows = await tx<{ product_id: number; item_name: string }[]>`
         select product_id, item_name from prices where product_id = any(${batch})
+        order by product_id, item_name
       `;
       const namesByProduct = new Map<number, string[]>();
       for (const r of rows) {
@@ -223,12 +288,14 @@ export async function recomputeNamesAndKeywords(db: TxDb, productIds: number[]):
 
       const updates = [...namesByProduct.entries()].map(([id, names]) => {
         const name = pickCanonicalName(names);
-        const keywords = [...new Set(names.flatMap((n) => generateKeywords(n)))];
+        // Sorted, so the same names always give the same array and an
+        // unchanged product compares equal below.
+        const keywords = [...new Set(names.flatMap((n) => generateKeywords(n)))].sort();
         return { id, name, name_lower: name.toLowerCase(), keywords };
       });
       if (!updates.length) return 0;
 
-      await tx`
+      const result = await tx`
         update products p set
           name = u.name,
           name_lower = u.name_lower,
@@ -239,11 +306,43 @@ export async function recomputeNamesAndKeywords(db: TxDb, productIds: number[]):
             as u(id integer, name text, name_lower text, keywords text[])
         ) as u
         where p.id = u.id
+          -- Skip products whose name and keywords are already right: most of
+          -- them, on every run. Rewriting them bloated the table and its
+          -- keyword (GIN) index.
+          and (p.name, p.name_lower, p.keywords) is distinct from (u.name, u.name_lower, u.keywords)
       `;
-      return updates.length;
+      return result.count;
     })) as number;
   }
   return updated;
+}
+
+/**
+ * Deletes products that no store sells any more: no row in `prices`. A
+ * product loses its last price when every branch's full snapshot stops
+ * listing it (deleteStalePrices), and a branch write that fails after its
+ * products were committed can leave a product with no price at all.
+ *
+ * Runs in batches in barcode order and skips rows another
+ * writer has locked, so it can't deadlock with branch writes. Call it when no
+ * branch write of your own is running: a product deleted between a branch's
+ * product upsert and its price insert fails that branch's write.
+ */
+export async function deleteOrphanProducts(db: Db, batchSize = 5000): Promise<number> {
+  let deleted = 0;
+  for (;;) {
+    const result = await db`
+      delete from products where id in (
+        select p.id from products p
+        where not exists (select 1 from prices pr where pr.product_id = p.id)
+        order by p.barcode
+        limit ${batchSize}
+        for update skip locked
+      )
+    `;
+    deleted += result.count;
+    if (result.count < batchSize) return deleted;
+  }
 }
 
 // ─── prices ───────────────────────────────────────────────────────────────────
@@ -268,6 +367,12 @@ export async function upsertPrices(db: Db, rows: PriceRow[]): Promise<void> {
         unit_of_measure_price = excluded.unit_of_measure_price,
         allow_discount = excluded.allow_discount,
         updated_at = now()
+      -- Only rewrite a price row that changed. A full snapshot re-lists every
+      -- item every night, and most prices don't move: rewriting them all left
+      -- a dead row version per price per run. updated_at now means "this price
+      -- last changed"; when a branch was last synced is stores.last_price_file.
+      where (prices.item_name, prices.price, prices.unit_of_measure_price, prices.allow_discount)
+        is distinct from (excluded.item_name, excluded.price, excluded.unit_of_measure_price, excluded.allow_discount)
     `;
   }
 }
