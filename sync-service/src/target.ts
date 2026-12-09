@@ -5,6 +5,8 @@ import {
   BranchWriteResult,
   DeltaBranchInput,
   FullBranchInput,
+  ClosedStoresResult,
+  deleteClosedStores,
   deleteOrphanProducts,
   ensureStoreRows,
   loadStoreRows,
@@ -38,6 +40,8 @@ export interface Target {
   /** One branch's Price (delta) file: products first, then its prices in one transaction. */
   writeBranchDelta(input: DeltaBranchInput): Promise<BranchWriteResult>;
   recomputeNames(productIds: number[]): Promise<number>;
+  /** Deletes the chain's branches missing from both listings, with their prices. */
+  deleteClosedStores(chainId: string, keepCodes: string[]): Promise<ClosedStoresResult>;
   /** Deletes products no store sells any more. Returns how many. */
   deleteOrphanProducts(): Promise<number>;
   close(): Promise<void>;
@@ -67,6 +71,7 @@ export function postgresTarget(connectionString: string): Target {
     writeBranchFull: (input) => writeBranchFull(sql, { statementTimeoutMs, ...input }),
     writeBranchDelta: (input) => writeBranchDelta(sql, { statementTimeoutMs, ...input }),
     recomputeNames: (ids) => recomputeNamesAndKeywords(sql, ids),
+    deleteClosedStores: (chainId, keepCodes) => deleteClosedStores(sql, chainId, keepCodes),
     deleteOrphanProducts: () => deleteOrphanProducts(sql),
     close: () => sql.end({ timeout: 5 }),
   };

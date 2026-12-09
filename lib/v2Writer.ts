@@ -118,6 +118,46 @@ export async function writeStores(db: Db, chainId: string, list: ParsedStore[]):
  * publishes both, but a price row can't exist without a stores.id to point
  * at. Existing rows are left untouched.
  */
+export interface ClosedStoresResult {
+  /** Store codes deleted, with their prices. */
+  deleted: string[];
+  /** Set when nothing was deleted because too many would have been. */
+  refused?: string;
+}
+
+/**
+ * Deletes a chain's branches that have closed: in neither its latest Stores
+ * file nor its current PriceFull listing (`keepCodes`, the union of both).
+ * Their price rows go with them (on delete cascade). Products left without
+ * prices are removed by deleteOrphanProducts.
+ *
+ * A truncated or broken listing must not wipe a chain, so nothing is deleted
+ * when more than `maxShare` of the chain's branches would go, or when
+ * `keepCodes` is empty.
+ */
+export async function deleteClosedStores(
+  db: Db,
+  chainId: string,
+  keepCodes: string[],
+  maxShare = 0.2,
+): Promise<ClosedStoresResult> {
+  if (!keepCodes.length) return { deleted: [], refused: 'no branches listed' };
+  const rows = await db<{ store_code: string; closed: boolean }[]>`
+    select store_code, not (store_code = any(${keepCodes})) as closed
+    from stores where chain_id = ${chainId}
+  `;
+  const closed = rows.filter((r) => r.closed).map((r) => r.store_code).sort();
+  if (!closed.length) return { deleted: [] };
+  if (closed.length > rows.length * maxShare) {
+    return {
+      deleted: [],
+      refused: `${closed.length} of ${rows.length} branches are missing from the listings (over ${Math.round(maxShare * 100)}%)`,
+    };
+  }
+  await db`delete from stores where chain_id = ${chainId} and store_code = any(${closed})`;
+  return { deleted: closed };
+}
+
 export async function ensureStoreRows(db: Db, chainId: string, storeCodes: string[]): Promise<void> {
   if (!storeCodes.length) return;
   for (const batch of chunk(storeCodes, UPSERT_CHUNK_SIZE)) {
@@ -283,8 +323,7 @@ export async function recomputeNamesAndKeywords(db: TxDb, productIds: number[]):
  * listing it (deleteStalePrices), and a branch write that fails after its
  * products were committed can leave a product with no price at all.
  *
- * Keeps products with manually assigned `departments`, the one thing a re-sync
- * can't recreate. Runs in batches in barcode order and skips rows another
+ * Runs in batches in barcode order and skips rows another
  * writer has locked, so it can't deadlock with branch writes. Call it when no
  * branch write of your own is running: a product deleted between a branch's
  * product upsert and its price insert fails that branch's write.
@@ -296,7 +335,6 @@ export async function deleteOrphanProducts(db: Db, batchSize = 5000): Promise<nu
       delete from products where id in (
         select p.id from products p
         where not exists (select 1 from prices pr where pr.product_id = p.id)
-          and coalesce(cardinality(p.departments), 0) = 0
         order by p.barcode
         limit ${batchSize}
         for update skip locked

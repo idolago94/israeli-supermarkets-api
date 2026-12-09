@@ -135,6 +135,8 @@ class ChainContext {
   cookie?: string;
   private loginPromise?: Promise<string>;
   private storeStates?: Promise<Map<string, StoreState>>;
+  /** Branch codes in the Stores file read in this run, if it was read. */
+  storesFileCodes?: string[];
   readonly breaker: CircuitBreaker;
 
   constructor(
@@ -723,6 +725,7 @@ export class Engine {
     const list = parseStoresXml(decodeXmlBuffer(decompressFileBody(body, file)));
     if (!list.length) throw new ValidationError(`Stores file ${file} parsed to zero branches`);
     await this.target.writeStores(ctx.chain.id, list);
+    ctx.storesFileCodes = list.map((s) => s.storeId);
     log.info(`branch list refreshed: ${list.length} branches`, { file });
     ctx.invalidateStates();
     return { file, bytes: body.length, stores: list.length };
@@ -736,8 +739,30 @@ export class Engine {
     const perStore = latestFilePerStore(files, ctx.chain.storeId).filter((s) => s.storeId);
     if (!perStore.length) throw new PermanentError('no PriceFull files in the listing');
     await this.target.ensureStores(ctx.chain.id, perStore.map((s) => s.storeId));
+    await this.deleteClosedStores(ctx, perStore.map((s) => s.storeId));
     ctx.invalidateStates();
     return { listed: files.length, tasks: perStore.map((s) => ({ storeCode: s.storeId, files: [s.file] })) };
+  }
+
+  /** A branch that's in neither the chain's Stores file nor its PriceFull
+   *  listing has closed: delete it, with its prices. Only when the Stores file
+   *  was read in this run, so a failed read can't make every branch look
+   *  closed. Products left without prices go after the run. */
+  private async deleteClosedStores(ctx: ChainContext, priceFullCodes: string[]): Promise<void> {
+    if (!ctx.storesFileCodes) {
+      ctx.log.info('closed branches not checked: the Stores file was not read in this run');
+      return;
+    }
+    try {
+      const keep = [...new Set([...ctx.storesFileCodes, ...priceFullCodes])];
+      const result = await this.target.deleteClosedStores(ctx.chain.id, keep);
+      if (result.refused) ctx.log.warn(`closed branches not deleted: ${result.refused}`);
+      else if (result.deleted.length) {
+        ctx.log.info(`deleted ${result.deleted.length} closed branches and their prices`, { stores: result.deleted });
+      }
+    } catch (err) {
+      ctx.log.error('deleting closed branches failed — retried on the next full run', { error: errorMessage(err) });
+    }
   }
 
   private async planDeltas(

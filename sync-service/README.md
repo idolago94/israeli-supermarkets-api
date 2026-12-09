@@ -65,10 +65,12 @@ and logs.
   by a failed write is invisible to the read API.
 - **Current prices only, no history.** `prices` holds one row per product per
   store, the latest price. A full snapshot removes the rows for items the
-  branch no longer lists. After each full run, products that no store sells
-  any more (no price row left) are deleted, unless they have manually
-  assigned departments. Only rows whose values changed are rewritten, so the
-  tables don't bloat from nightly re-syncs.
+  branch no longer lists. A full run also deletes a chain's closed branches,
+  with their prices: branches in neither its Stores file nor its PriceFull
+  listing (never more than 20% of a chain at once, in case a listing is
+  broken). After each full run, products that no store sells any more (no
+  price row left) are deleted. Only rows whose values changed are rewritten,
+  so the tables don't bloat from nightly re-syncs.
 - **Isolation.** A failing branch fails only that branch. A failing login or
   file list fails only that chain. A run ends `succeeded`, `partial` (some
   branches or chains failed), or `failed` (no chain succeeded).
