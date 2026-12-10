@@ -72,6 +72,8 @@ export interface ServiceConfig {
    *  chain's newest full snapshot is older than this. Some chains publish
    *  their PriceFull once a day, in the afternoon. */
   chainFullMaxAgeHours: number;
+  /** Failure reports that didn't get through are retried for runs this recent. */
+  reportRetryHours: number;
   retention: { runDays: number; rawDays: number };
   /** Dashboard warns when a run has been going this long. */
   longRunWarnMinutes: number;
@@ -156,6 +158,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServiceConfig 
       maxBadPriceRatio: num(env, 'SYNC_MAX_BAD_PRICE_RATIO', 0.01),
     },
     chainFullMaxAgeHours: num(env, 'SYNC_CHAIN_FULL_MAX_AGE_HOURS', 36),
+    reportRetryHours: num(env, 'SYNC_REPORT_RETRY_HOURS', 24),
     retention: {
       runDays: num(env, 'SYNC_RETENTION_DAYS', 90),
       rawDays: num(env, 'SYNC_RAW_RETENTION_DAYS', 14),
