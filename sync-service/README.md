@@ -95,7 +95,10 @@ and logs.
   finished branches have failed, that chain stops and its remaining branches
   are cancelled. Other chains carry on.
 - **Validation before writing.** A full file needs at least
-  `SYNC_MIN_ITEMS_FULL` items and may not drop more than
+  `SYNC_MIN_ITEMS_FULL` items, unless the branch's previous file (a different
+  one, from an earlier run) had about as many, within
+  `SYNC_SMALL_BRANCH_TOLERANCE`: a branch that's really that small is accepted
+  from its second file on. It may not drop more than
   `SYNC_MAX_ITEM_DROP_RATIO` against the branch's previous good file. In any
   file, absurd prices may make up only a small share. A file that fails is not
   written, so the good data stays.
@@ -113,7 +116,13 @@ library, not by shifting UTC by hand.
 |---|---|---|
 | `stores` | `30 2 * * *` | Refreshes every chain's branch list |
 | `full` | `0 3 * * *` | Every branch's `PriceFull`; unchanged branches are skipped |
+| `full-afternoon` | `40 14 * * *` | The same, for chains that publish their `PriceFull` in the afternoon (Osher Ad, about 14:05) and branches republished during the day |
 | `deltas` | `0 0-2,4-23 * * *` | The intraday `Price` files, hourly except at 03:00 |
+
+The portal clears a chain's files overnight, so at 03:00 a chain that
+publishes in the afternoon lists no `PriceFull`. That isn't a failure while
+the chain's newest full snapshot is less than
+`SYNC_CHAIN_FULL_MAX_AGE_HOURS` old (36): its deltas keep it current.
 
 Patterns can be edited and schedules paused from the dashboard (the
 `schedules` table). Only one run happens at a time. A run that falls due while

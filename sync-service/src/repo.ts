@@ -502,6 +502,21 @@ export class Repo {
     return row?.item_count;
   }
 
+  /** Item count of the branch's newest full file parsed in an earlier run,
+   *  other than `file`, whether its validation passed or not. */
+  previousParsedFullCount(chainId: string, storeCode: string, runId: number, file: string): number | undefined {
+    const row = this.db
+      .prepare(
+        `select json_extract(s.metrics, '$.itemCount') as n
+         from steps s join branch_tasks t on t.id = s.branch_task_id join runs r on r.id = s.run_id
+         where t.chain_id = ? and t.store_code = ? and r.type = 'full' and s.name = 'validate'
+           and s.run_id < ? and s.file is not ? and json_extract(s.metrics, '$.itemCount') is not null
+         order by s.started_at desc limit 1`,
+      )
+      .get(chainId, storeCode, runId, file) as { n: number } | undefined;
+    return row?.n ?? undefined;
+  }
+
   // ─── steps ──────────────────────────────────────────────────────────────────
 
   startStep(input: {
