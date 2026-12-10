@@ -24,6 +24,7 @@ import { postgresTarget } from './target';
 
 const HEARTBEAT_MS = 30_000;
 const CLEANUP_MS = 6 * 60 * 60 * 1000;
+const REPORT_RETRY_MS = 10 * 60 * 1000;
 
 function isAlive(pid: number): boolean {
   try {
@@ -60,6 +61,7 @@ async function main(): Promise<void> {
 
   const raw = new RawStore(config.rawDir);
   const target = postgresTarget(databaseUrl);
+  const notifier = makeNotifier(repo, config, log);
   const engine = new Engine({
     repo,
     config,
@@ -68,7 +70,7 @@ async function main(): Promise<void> {
     raw,
     log,
     chains,
-    onRunFinished: makeNotifier(repo, config, log),
+    onRunFinished: notifier,
   });
   const scheduler = new Scheduler(engine, repo, config.timezone, log);
   const server = createDashboardServer({ engine, repo, scheduler, raw, config, log });
@@ -88,6 +90,14 @@ async function main(): Promise<void> {
   };
   runCleanup();
   const cleaner = setInterval(runCleanup, CLEANUP_MS);
+
+  // Failure reports that didn't get through (GitHub or the network down, or
+  // reporting not configured yet) are retried at start and every 10 minutes.
+  const retryReports = () => {
+    notifier.retryUnreported(config.reportRetryHours).catch((err) => log.error('retrying failure reports failed', { error: errorMessage(err) }));
+  };
+  retryReports();
+  const reportRetrier = setInterval(retryReports, REPORT_RETRY_MS);
 
   engine.resumeInterrupted();
   scheduler.start();
@@ -111,6 +121,7 @@ async function main(): Promise<void> {
     scheduler.stop();
     clearInterval(heartbeat);
     clearInterval(cleaner);
+    clearInterval(reportRetrier);
     server.close();
     server.closeAllConnections?.();
     // Branch writes are single transactions: one cut short is rolled back by

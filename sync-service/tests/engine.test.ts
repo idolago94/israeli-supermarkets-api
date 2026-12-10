@@ -556,3 +556,43 @@ test('a branch that is really small is accepted from its second file', async () 
   const validate = h.repo.stepsForTask(t.id).find((s) => s.name === 'validate')!;
   assert.equal(parseJson<any>(validate.metrics, {}).smallBranch, true);
 });
+
+test('a failure report that did not get through is retried, then not again', async () => {
+  const { makeNotifier } = await import('../src/notify');
+  const { Logger } = await import('../src/logger');
+  const h = harness({ chains: [CHAIN_A] });
+  const files = publishChain(h, CHAIN_A, NO_A, ['001', '002']);
+  h.portal.addFile(CHAIN_A.username, files['002'], Buffer.from('<html>error page</html>'));
+  const runId = h.engine.startRun({ type: 'full', trigger: 'manual' });
+  await h.engine.idle();
+  assert.equal(h.repo.getRun(runId)!.status, 'partial');
+
+  let online = false;
+  const posted: string[] = [];
+  const fetchImpl = (async (url: string | URL, init?: RequestInit) => {
+    if (!online) throw new TypeError('fetch failed');
+    const u = String(url);
+    if ((init?.method ?? 'GET') === 'GET') return new Response('[]', { status: 200 });
+    posted.push(u);
+    return new Response(JSON.stringify({ number: 7, html_url: 'https://github.com/x/y/issues/7', title: 't', body: '' }), { status: 201 });
+  }) as typeof fetch;
+  const log = new Logger(h.repo, {}, { stdoutLevel: 'silent' });
+  const notifier = makeNotifier(h.repo, h.config, log, { token: 't', repo: 'x/y', fetchImpl });
+
+  // Offline when the run finished: not reported.
+  await notifier(h.repo.getRun(runId)!);
+  assert.equal(h.repo.getRun(runId)!.notified, 0);
+
+  // Back online: the retry reports it, once.
+  online = true;
+  assert.equal(await notifier.retryUnreported(24), 1);
+  assert.equal(h.repo.getRun(runId)!.notified, 1);
+  assert.ok(posted.some((u) => u.endsWith('/repos/x/y/issues')), 'an issue was opened');
+  assert.equal(await notifier.retryUnreported(24), 0, 'nothing left to retry');
+
+  // Too old to retry.
+  h.repo.updateRun(runId, { notified: 0 });
+  assert.equal(await notifier.retryUnreported(24, Date.now() + 25 * 3_600_000), 0);
+  // Reporting not configured: never retried.
+  assert.equal(await makeNotifier(h.repo, h.config, log, null).retryUnreported(24), 0);
+});

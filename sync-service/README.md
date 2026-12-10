@@ -193,6 +193,11 @@ deduplicated by fingerprint, with flow `local-<type>` and a link to the run in
 the dashboard. Set `SYNC_ISSUES_GITHUB_TOKEN` and `SYNC_ISSUES_GITHUB_REPO` to
 turn it on.
 
+A report that doesn't get through (GitHub or the network down, or reporting
+not configured yet when the run ended) is retried when the service starts and
+every 10 minutes, for runs from the last `SYNC_REPORT_RETRY_HOURS` (24). So a
+run that fails because the internet is down is reported once it's back.
+
 ## Tests
 
 ```bash

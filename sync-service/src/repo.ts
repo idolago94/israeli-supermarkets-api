@@ -276,6 +276,16 @@ export class Repo {
     this.emit({ kind: 'run', runId: id });
   }
 
+  /** Finished runs whose failures haven't been reported yet, oldest first. */
+  unreportedRuns(since: number, limit = 5): RunRow[] {
+    return this.db
+      .prepare(
+        `select * from runs where status in ('partial', 'failed') and notified = 0
+           and coalesce(finished_at, created_at) >= ? order by id limit ?`,
+      )
+      .all(since, limit) as RunRow[];
+  }
+
   activeRun(): RunRow | undefined {
     return this.db.prepare(`select * from runs where status = 'running' order by id limit 1`).get() as RunRow | undefined;
   }
