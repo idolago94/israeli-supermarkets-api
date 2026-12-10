@@ -596,3 +596,38 @@ test('a failure report that did not get through is retried, then not again', asy
   // Reporting not configured: never retried.
   assert.equal(await makeNotifier(h.repo, h.config, log, null).retryUnreported(24), 0);
 });
+
+test('two runs with the same failure, reported back to back, share one issue', async () => {
+  const { makeNotifier } = await import('../src/notify');
+  const { Logger } = await import('../src/logger');
+  const h = harness({ chains: [CHAIN_A] });
+  const files = publishChain(h, CHAIN_A, NO_A, ['001', '002']);
+  h.portal.addFile(CHAIN_A.username, files['002'], Buffer.from('<html>error page</html>'));
+  const runs: number[] = [];
+  for (let i = 0; i < 2; i++) {
+    runs.push(h.engine.startRun({ type: 'full', trigger: 'manual', params: { force: true } }));
+    await h.engine.idle();
+  }
+  const created: string[] = [];
+  const commented: string[] = [];
+  let n = 40;
+  // GitHub's listing lags: a just-created issue isn't listed yet.
+  const fetchImpl = (async (url: string | URL, init?: RequestInit) => {
+    const u = String(url);
+    if ((init?.method ?? 'GET') === 'GET') return new Response('[]', { status: 200 });
+    if (u.endsWith('/labels')) return new Response('{}', { status: 201 });
+    if (u.endsWith('/comments')) {
+      commented.push(u);
+      return new Response('{}', { status: 201 });
+    }
+    const body = JSON.parse(String(init?.body));
+    created.push(u);
+    return new Response(JSON.stringify({ number: ++n, html_url: `https://github.com/x/y/issues/${n}`, body: body.body }), { status: 201 });
+  }) as typeof fetch;
+  const log = new Logger(h.repo, {}, { stdoutLevel: 'silent' });
+  const notifier = makeNotifier(h.repo, h.config, log, { token: 't', repo: 'x/y', fetchImpl });
+  for (const id of runs) await notifier(h.repo.getRun(id)!);
+  assert.equal(created.length, 1, 'one issue for the problem');
+  assert.equal(commented.length, 1, 'the second run comments on it');
+  assert.ok(commented[0].endsWith('/issues/41/comments'));
+});

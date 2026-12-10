@@ -20,6 +20,10 @@ import { SyncFailure, normalizeMessage } from './syncFailures';
 
 export const ISSUE_LABEL = 'sync-failure';
 const DEFAULT_API_URL = 'https://api.github.com';
+/** How long an issue this process opened is trusted to exist without GitHub
+ *  listing it yet. Long enough for the listing to catch up; short enough that
+ *  one closed by hand soon stops receiving comments. */
+const RECENT_ISSUE_MS = 30 * 60 * 1000;
 const DEFAULT_TIMEOUT_MS = 20_000;
 const PER_REQUEST_TIMEOUT_MS = 10_000;
 /** GitHub rejects issue/comment bodies over 65536 characters. */
@@ -36,6 +40,10 @@ export interface IssueReporterConfig {
   /** Overall budget for one report (every request together). */
   timeoutMs?: number;
   fetchImpl?: typeof fetch;
+  /** Issues this process opened recently, kept across reports. GitHub's issue
+   *  listing can lag behind a just-created issue by a while, so without this
+   *  two reports in a row each open their own issue for the same problem. */
+  recentIssues?: Map<string, { issue: OpenIssue; at: number }>;
 }
 
 /**
@@ -214,7 +222,7 @@ function clampBody(body: string): string {
 
 // ─── GitHub API ───────────────────────────────────────────────────────────────
 
-interface OpenIssue {
+export interface OpenIssue {
   number: number;
   html_url: string;
   body?: string | null;
@@ -304,6 +312,14 @@ export async function reportSyncFailures(
   const gh = new GitHubClient(config);
   const open = await gh.openIssues(label);
   let labelChecked = open.length > 0;
+  const recent = config.recentIssues;
+  if (recent) {
+    const cutoff = Date.now() - RECENT_ISSUE_MS;
+    for (const [fp, entry] of recent) {
+      if (entry.at < cutoff) recent.delete(fp);
+      else if (!open.some((i) => i.number === entry.issue.number)) open.push(entry.issue);
+    }
+  }
 
   for (const group of groupByFingerprint(failures)) {
     const fingerprint = group[0].fingerprint;
@@ -325,6 +341,7 @@ export async function reportSyncFailures(
           labels: [label],
         });
         open.push(created);
+        recent?.set(fingerprint, { issue: created, at: Date.now() });
         result.issues.push({ fingerprint, number: created.number, url: created.html_url, action: 'created' });
       }
     } catch (err) {
