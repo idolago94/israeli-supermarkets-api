@@ -55,8 +55,11 @@ export interface ServiceConfig {
   };
   timeoutsMs: Record<StepName, number>;
   validation: {
-    /** A PriceFull file with fewer items is treated as broken. */
+    /** A PriceFull file with fewer items is treated as broken, unless the
+     *  branch's previous file had about as many (a branch that's really small). */
     minItemsFull: number;
+    /** How close (0..1) a small file's count must be to the previous file's. */
+    smallBranchTolerance: number;
     /** Fail when the item count dropped by more than this ratio (0..1)
      *  versus the branch's previous successful full file. */
     maxItemDropRatio: number;
@@ -65,6 +68,10 @@ export interface ServiceConfig {
     /** Fail when more than this ratio of items has a suspicious price. */
     maxBadPriceRatio: number;
   };
+  /** A full run that finds no PriceFull for a chain fails it only if the
+   *  chain's newest full snapshot is older than this. Some chains publish
+   *  their PriceFull once a day, in the afternoon. */
+  chainFullMaxAgeHours: number;
   retention: { runDays: number; rawDays: number };
   /** Dashboard warns when a run has been going this long. */
   longRunWarnMinutes: number;
@@ -143,10 +150,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServiceConfig 
     timeoutsMs,
     validation: {
       minItemsFull: num(env, 'SYNC_MIN_ITEMS_FULL', 100),
+      smallBranchTolerance: num(env, 'SYNC_SMALL_BRANCH_TOLERANCE', 0.2),
       maxItemDropRatio: num(env, 'SYNC_MAX_ITEM_DROP_RATIO', 0.5),
       maxPrice: num(env, 'SYNC_MAX_PRICE', 10_000),
       maxBadPriceRatio: num(env, 'SYNC_MAX_BAD_PRICE_RATIO', 0.01),
     },
+    chainFullMaxAgeHours: num(env, 'SYNC_CHAIN_FULL_MAX_AGE_HOURS', 36),
     retention: {
       runDays: num(env, 'SYNC_RETENTION_DAYS', 90),
       rawDays: num(env, 'SYNC_RAW_RETENTION_DAYS', 14),

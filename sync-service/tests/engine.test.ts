@@ -12,6 +12,7 @@ import {
   harness,
   priceXml,
   publishChain,
+  storesXml as storesXmlFor,
 } from './fakes';
 
 const statusesByStore = (h: ReturnType<typeof harness>, runId: number) =>
@@ -497,4 +498,61 @@ test('branchContentHash ignores item order but not prices', async () => {
   assert.equal(branchContentHash([a, b]), branchContentHash([b, a]));
   assert.notEqual(branchContentHash([a, b]), branchContentHash([a, { ...b, price: 7 }]));
   assert.notEqual(branchContentHash([a, b]), branchContentHash([a]));
+});
+
+test('a chain with no PriceFull listed yet is not a failure while its last snapshot is recent', async () => {
+  const h = harness({ chains: [CHAIN_A] });
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const d = new Date(Date.now() - 13 * 3_600_000); // yesterday afternoon
+  const ts = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}00`;
+  h.portal.addFile(CHAIN_A.username, 'Stores7290000000011-20261113-020000.gz', gz(storesXmlFor(['001'])));
+  h.portal.addFile(CHAIN_A.username, fullName(NO_A, '001', ts), gz(priceXml('001', 150)));
+  await h.engine.startRun({ type: 'full', trigger: 'manual' });
+  await h.engine.idle();
+
+  // Overnight the portal clears the chain's PriceFull files.
+  h.portal.files.get(CHAIN_A.username)!.delete(fullName(NO_A, '001', ts));
+  const runId = h.engine.startRun({ type: 'full', trigger: 'manual' });
+  await h.engine.idle();
+  assert.equal(h.repo.getRun(runId)!.status, 'succeeded');
+  assert.equal(h.repo.chainJobsForRun(runId)[0].status, 'succeeded');
+  assert.equal(h.repo.tasksForRun(runId).length, 0);
+  assert.equal(h.target.closedStores.length, 1, 'only the first run checked closed branches; with no listing, none are');
+});
+
+test('a chain with no PriceFull listed and no recent snapshot fails', async () => {
+  const h = harness({ chains: [CHAIN_A] });
+  publishChain(h, CHAIN_A, NO_A, ['001']); // files from 2026-11-13: weeks old
+  await h.engine.startRun({ type: 'full', trigger: 'manual' });
+  await h.engine.idle();
+  h.portal.files.get(CHAIN_A.username)!.delete(fullName(NO_A, '001'));
+  const runId = h.engine.startRun({ type: 'full', trigger: 'manual' });
+  await h.engine.idle();
+  assert.equal(h.repo.getRun(runId)!.status, 'failed');
+  assert.match(h.repo.chainJobsForRun(runId)[0].error ?? '', /newest full snapshot is from 2026-11-1/);
+});
+
+test('a branch that is really small is accepted from its second file', async () => {
+  const h = harness({ chains: [CHAIN_A] });
+  publishChain(h, CHAIN_A, NO_A, ['001', '523']);
+  h.portal.addFile(CHAIN_A.username, fullName(NO_A, '523'), gz(priceXml('523', 67)));
+  let runId = h.engine.startRun({ type: 'full', trigger: 'manual' });
+  await h.engine.idle();
+  let t = h.repo.tasksForRun(runId).find((x) => x.store_code === '523')!;
+  assert.equal(t.status, 'failed');
+  assert.match(t.error ?? '', /only 67 items/);
+
+  // The same file again proves nothing: still failed.
+  runId = h.engine.startRun({ type: 'full', trigger: 'manual', params: { force: true } });
+  await h.engine.idle();
+  assert.equal(h.repo.tasksForRun(runId).find((x) => x.store_code === '523')!.status, 'failed');
+
+  // Next day's file, about the same size: accepted.
+  h.portal.addFile(CHAIN_A.username, fullName(NO_A, '523', '20261114-004000'), gz(priceXml('523', 66)));
+  runId = h.engine.startRun({ type: 'full', trigger: 'manual' });
+  await h.engine.idle();
+  t = h.repo.tasksForRun(runId).find((x) => x.store_code === '523')!;
+  assert.equal(t.status, 'succeeded');
+  const validate = h.repo.stepsForTask(t.id).find((s) => s.name === 'validate')!;
+  assert.equal(parseJson<any>(validate.metrics, {}).smallBranch, true);
 });

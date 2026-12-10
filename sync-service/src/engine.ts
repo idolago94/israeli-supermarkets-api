@@ -2,6 +2,7 @@ import {
   ChainConfig,
   decodeXmlBuffer,
   decompressFileBody,
+  fileTimestamp,
   filterByStore,
   pickLatestFile,
   storeIdFromFileName,
@@ -242,6 +243,20 @@ export function branchContentHash(items: ParsedItem[]): string {
     hash.update('\n');
   }
   return hash.digest('hex');
+}
+
+/** When the newest full snapshot among a chain's branches was published
+ *  (from its file name's timestamp, read as local time), or null. */
+export function newestFullAt(states: Map<string, StoreState>): number | null {
+  let newest: number | null = null;
+  for (const s of states.values()) {
+    const ts = s.lastPriceFile ? fileTimestamp(s.lastPriceFile) : '';
+    const m = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})$/.exec(ts);
+    if (!m) continue;
+    const at = new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]).getTime();
+    if (newest == null || at > newest) newest = at;
+  }
+  return newest;
 }
 
 function emptyMetrics(): TaskMetrics {
@@ -765,7 +780,25 @@ export class Engine {
   ): Promise<{ listed: number; tasks: { storeCode: string; files: string[]; skipReason?: string }[] }> {
     const files = await this.withSession(ctx, (cookie) => this.portal.listFiles(cookie, 'PriceFull', signal));
     const perStore = latestFilePerStore(files, ctx.chain.storeId).filter((s) => s.storeId);
-    if (!perStore.length) throw new PermanentError('no PriceFull files in the listing');
+    if (!perStore.length) {
+      // Some chains publish their PriceFull once a day, in the afternoon, and
+      // the portal clears the listing overnight. That's not a failure while
+      // the chain's newest full snapshot is recent (its deltas keep it current).
+      const newest = newestFullAt(await ctx.states());
+      const maxAgeMs = this.config.chainFullMaxAgeHours * 3_600_000;
+      if (newest != null && this.now() - newest <= maxAgeMs) {
+        ctx.log.info('no PriceFull listed yet; the newest full snapshot is recent', {
+          newestFull: new Date(newest).toISOString(),
+          listed: files.length,
+        });
+        return { listed: files.length, tasks: [] };
+      }
+      throw new PermanentError(
+        newest == null
+          ? 'no PriceFull files in the listing, and no full snapshot written yet'
+          : `no PriceFull files in the listing, and the newest full snapshot is from ${new Date(newest).toISOString()}`,
+      );
+    }
     await this.target.ensureStores(ctx.chain.id, perStore.map((s) => s.storeId));
     await this.deleteClosedStores(ctx, perStore.map((s) => s.storeId));
     ctx.invalidateStates();
@@ -1046,7 +1079,14 @@ export class Engine {
     const items = await this.readItems(scope, file, body);
 
     const previous = this.repo.previousFullItemCount(ctx.chain.id, task.store_code, ctx.run.id);
-    await this.step(scope, 'validate', async () => validateItems('full', items, this.config.validation, previous), (v) => ({ ...v }), file);
+    const parsedBefore = this.repo.previousParsedFullCount(ctx.chain.id, task.store_code, ctx.run.id, file);
+    await this.step(
+      scope,
+      'validate',
+      async () => validateItems('full', items, this.config.validation, previous, parsedBefore),
+      (v) => ({ ...v }),
+      file,
+    );
     metrics.items = items.length;
 
     if (task.dry_run) {

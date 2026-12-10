@@ -179,12 +179,16 @@ const MIGRATIONS: string[] = [
   `,
 ];
 
-/** Default schedule (Asia/Jerusalem): branch list at 02:30, full at 03:00,
- *  deltas every other hour on the hour. Priority decides which one runs when
+/** Default schedule (Asia/Jerusalem): branch list at 02:30, full at 03:00
+ *  and 14:40, deltas every hour on the hour except 03:00. Priority decides which one runs when
  *  several fall due at once (after the machine wakes up). */
 export const DEFAULT_SCHEDULES = [
   { name: 'stores', runType: 'stores', cron: '30 2 * * *', priority: 1 },
   { name: 'full', runType: 'full', cron: '0 3 * * *', priority: 2 },
+  // Chains that publish their PriceFull in the afternoon (Osher Ad at about
+  // 14:05) and branches that republish during the day. Unchanged branches
+  // are skipped by their HEAD signature, so this run is mostly checks.
+  { name: 'full-afternoon', runType: 'full', cron: '40 14 * * *', priority: 2 },
   { name: 'deltas', runType: 'deltas', cron: '0 0-2,4-23 * * *', priority: 0 },
 ] as const;
 

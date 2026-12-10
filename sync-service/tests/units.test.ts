@@ -123,7 +123,7 @@ test('circuit breaker opens only past the threshold with enough samples', () => 
 
 // ─── validation ─────────────────────────────────────────────────────────────
 
-const rules = { minItemsFull: 100, maxItemDropRatio: 0.5, maxPrice: 10_000, maxBadPriceRatio: 0.01 };
+const rules = { minItemsFull: 100, smallBranchTolerance: 0.2, maxItemDropRatio: 0.5, maxPrice: 10_000, maxBadPriceRatio: 0.01 };
 const items = (n: number, price = 5) => Array.from({ length: n }, (_, i) => ({ code: String(1000000 + i), name: 'x', price }));
 
 test('validation: full files need a minimum item count and no big drop', () => {
@@ -131,6 +131,12 @@ test('validation: full files need a minimum item count and no big drop', () => {
   assert.throws(() => validateItems('full', items(20), rules), /only 20 items/);
   assert.throws(() => validateItems('full', items(400), rules, 1000), /fell 60%/);
   assert.equal(validateItems('full', items(600), rules, 1000).previousCount, 1000);
+  // A branch that's really small: accepted once its previous file had about as many.
+  assert.throws(() => validateItems('full', items(67), rules, undefined, undefined), /only 67 items.*next file/);
+  assert.equal(validateItems('full', items(67), rules, undefined, 67).smallBranch, true);
+  assert.equal(validateItems('full', items(60), rules, undefined, 70).smallBranch, true, 'within 20%');
+  assert.throws(() => validateItems('full', items(20), rules, undefined, 67), /only 20 items/, 'a real drop still fails');
+  assert.throws(() => validateItems('full', items(0), rules, undefined, 0), /only 0 items/);
   // Deltas are small by nature.
   assert.equal(validateItems('delta', items(2), rules).itemCount, 2);
 });
@@ -286,4 +292,16 @@ test('Semaphore runs at most `limit` tasks at once, in order, and drops aborted 
   assert.equal(maxActive, 1);
   assert.deepEqual(order, ['start a', 'start c'], 'the aborted waiter never ran');
   assert.throws(() => new Semaphore(0));
+});
+
+test('newestFullAt reads the newest PriceFull timestamp among a chain\'s branches', async () => {
+  const { newestFullAt } = await import('../src/engine');
+  const st = (file: string | null) => ({ lastPriceFile: file, lastPriceSize: null, lastPriceModified: null, lastDeltaTs: null, lastPriceHash: null });
+  const states = new Map([
+    ['001', st('PriceFull7290103152017-001-001-20261209-140501.gz')],
+    ['002', st('PriceFull7290103152017-001-002-20261209-141502.gz')],
+    ['003', st(null)],
+  ]);
+  assert.equal(newestFullAt(states), new Date(2026, 11, 9, 14, 15, 2).getTime());
+  assert.equal(newestFullAt(new Map([['001', st(null)]])), null);
 });

@@ -149,7 +149,7 @@ switch Node versions, run the script again.
 opens at http://localhost:4100 without running `npm start`.
 
 From now on the schedule runs by itself (`Asia/Jerusalem`): deltas every hour
-except 03:00, the branch list at 02:30, and the full sync at 03:00.
+except 03:00, the branch list at 02:30, and the full sync at 03:00 and 14:40.
 
 ## Day-to-day
 

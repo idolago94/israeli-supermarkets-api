@@ -55,7 +55,7 @@ test('API: start a run, read it back, and get 409 while it is running', async ()
 
     const overview = (await (await fetch(`${base}/api/overview`)).json()) as any;
     assert.equal(overview.recent[0].id, runId);
-    assert.equal(overview.schedules.length, 3);
+    assert.equal(overview.schedules.length, 4);
     const logs = (await (await fetch(`${base}/api/logs?run=${runId}&level=info`)).json()) as any[];
     assert.ok(logs.length > 0);
   });
