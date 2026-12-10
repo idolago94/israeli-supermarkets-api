@@ -64,6 +64,9 @@ export function makeNotifier(
 ): Notifier {
   // A run being reported right now isn't picked up by a retry at the same time.
   const inFlight = new Set<number>();
+  // Issues opened by this process, so reports in quick succession (several
+  // runs retried at once) comment on them instead of opening duplicates.
+  if (reporter) reporter = { ...reporter, recentIssues: reporter.recentIssues ?? new Map() };
 
   const notify = async (run: RunRow): Promise<void> => {
     if (run.status !== 'partial' && run.status !== 'failed') return;
