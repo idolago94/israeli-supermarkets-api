@@ -4,7 +4,7 @@ import { join } from 'path';
 import { gzipSync } from 'zlib';
 import { CerberusHttpError, CerberusSessionExpiredError, ChainConfig, fileTimestamp } from '../../lib/cerberus';
 import type { ParsedStore } from '../../lib/stores';
-import type { BranchWriteResult, DeltaBranchInput, FullBranchInput, UnchangedBranchInput } from '../../lib/v2Writer';
+import type { BranchWriteResult, DeltaBranchInput, FullBranchInput, BranchChangesInput, BranchChangesResult } from '../../lib/v2Writer';
 import { loadConfig, ServiceConfig } from '../src/config';
 import { openDb } from '../src/db';
 import { Engine } from '../src/engine';
@@ -128,6 +128,7 @@ export class FakePortal implements Portal {
 
 interface FakeStore extends StoreState {
   name: string;
+  lastDeltaFile?: string;
   prices: Map<string, number>;
 }
 
@@ -194,17 +195,44 @@ export class FakeTarget implements Target {
     }
   }
 
-  unchangedRecords: UnchangedBranchInput[] = [];
-  async recordUnchangedBranchFull(input: UnchangedBranchInput): Promise<boolean> {
+  changeWrites: BranchChangesInput[] = [];
+  async writeBranchChanges(input: BranchChangesInput): Promise<BranchChangesResult> {
+    await this.trackWrite();
+    this.maybeFail(`${input.chainId}/${input.storeCode}`);
     const s = this.store(input.chainId, input.storeCode);
-    if (s.lastPriceHash !== input.contentHash) return false;
-    s.lastPriceFile = input.file;
-    s.lastPriceSize = input.size;
-    s.lastPriceModified = input.modified;
+    const none = { storeId: 1, productIds: [], rowsWritten: 0, rowsDeleted: 0, priceChanges: 0 };
+    if (s.lastPriceHash !== input.baseHash) return { applied: false, ...none };
     const ts = fileTimestamp(input.file);
+    if (input.kind === 'delta' && !input.force && s.lastDeltaTs && s.lastDeltaTs >= ts) {
+      return { applied: true, ...none, alreadyApplied: true };
+    }
+    const ids = new Map(input.knownIds);
+    for (const i of input.products) ids.set(i.code, this.productId(i.code));
+    for (const i of input.prices) {
+      if (!ids.has(i.code)) throw new Error(`no product id for ${i.code}`);
+      s.prices.set(i.code, i.price);
+    }
+    const byId = new Map([...this.products].map(([code, id]) => [id, code]));
+    for (const id of input.deleteProductIds) s.prices.delete(byId.get(id)!);
+    if (input.kind === 'full') {
+      s.lastPriceFile = input.file;
+      s.lastPriceSize = input.size ?? null;
+      s.lastPriceModified = input.modified ?? null;
+    } else {
+      s.lastDeltaFile = input.file;
+    }
     if (ts && (!s.lastDeltaTs || s.lastDeltaTs < ts)) s.lastDeltaTs = ts;
-    this.unchangedRecords.push(input);
-    return true;
+    s.lastPriceHash = input.newHash;
+    this.changeWrites.push(input);
+    return {
+      applied: true,
+      storeId: 1,
+      productIds: [...input.prices.map((i) => ids.get(i.code)!), ...input.deleteProductIds],
+      rowsWritten: input.prices.length,
+      rowsDeleted: input.deleteProductIds.length,
+      priceChanges: 0,
+      barcodeToId: ids,
+    };
   }
 
   async writeBranchFull(input: FullBranchInput): Promise<BranchWriteResult> {
@@ -226,6 +254,7 @@ export class FakeTarget implements Target {
     return {
       storeId: 1,
       productIds: input.items.map((i) => this.productId(i.code)),
+      barcodeToId: new Map(input.items.map((i) => [i.code, this.productId(i.code)])),
       rowsWritten: prices.size,
       rowsDeleted: deleted,
       priceChanges: changes,
@@ -244,8 +273,9 @@ export class FakeTarget implements Target {
       s.prices.set(i.code, i.price);
     }
     if (!s.lastDeltaTs || s.lastDeltaTs < ts) s.lastDeltaTs = ts;
+    s.lastPriceHash = null;
     this.deltaWrites.push(input);
-    return { storeId: 1, productIds: input.items.map((i) => this.productId(i.code)), rowsWritten: input.items.length, rowsDeleted: 0, priceChanges: changes };
+    return { storeId: 1, productIds: input.items.map((i) => this.productId(i.code)), barcodeToId: new Map(input.items.map((i) => [i.code, this.productId(i.code)])), rowsWritten: input.items.length, rowsDeleted: 0, priceChanges: changes };
   }
   async recomputeNames(ids: number[]): Promise<number> {
     this.recomputed.push(ids);

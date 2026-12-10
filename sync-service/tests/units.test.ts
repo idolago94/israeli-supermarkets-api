@@ -305,3 +305,39 @@ test('newestFullAt reads the newest PriceFull timestamp among a chain\'s branche
   assert.equal(newestFullAt(states), new Date(2026, 11, 9, 14, 15, 2).getTime());
   assert.equal(newestFullAt(new Map([['001', st(null)]])), null);
 });
+
+test('branch mirror: state hash ignores order; plans send only differences', async () => {
+  const { stateHash, rowsForItems, withIds, planFull, planDelta } = await import('../src/branchMirror');
+  const a = { code: '1', name: 'א', price: 5 };
+  const b = { code: '2', name: 'ב', price: 6, brand: 'x' };
+  assert.equal(stateHash(rowsForItems([a, b])), stateHash(rowsForItems([b, a])));
+  assert.notEqual(stateHash(rowsForItems([a, b])), stateHash(rowsForItems([a, { ...b, price: 7 }])));
+  assert.notEqual(stateHash(rowsForItems([a, b])), stateHash(rowsForItems([a])));
+  assert.equal(stateHash(rowsForItems([a, b])), stateHash(rowsForItems([a, { ...b, brand: 'y' }])), 'product fields are not branch state');
+
+  const rows = rowsForItems([a, b]);
+  const base = { hash: stateHash(rows), rows: withIds(rows, new Map([['1', 11], ['2', 12]])) };
+
+  const same = planFull(base, [b, a]);
+  assert.equal(same.empty, true);
+  assert.equal(same.hash, base.hash);
+
+  const c = { code: '3', name: 'ג', price: 1 };
+  const full = planFull(base, [{ ...a, price: 4 }, c]);
+  assert.deepEqual(full.prices.map((i) => i.code), ['1', '3']);
+  assert.deepEqual(full.products.map((i) => i.code), ['3']);
+  assert.deepEqual([...full.deleted], [['2', 12]]);
+  assert.equal(full.priceChanges, 2);
+  assert.equal(full.hash, stateHash(rowsForItems([{ ...a, price: 4 }, c])));
+
+  const brand = planFull(base, [a, { ...b, brand: 'y' }]);
+  assert.deepEqual(brand.products.map((i) => i.code), ['2'], 'a product field change upserts the product');
+  assert.equal(brand.prices.length, 0);
+  assert.equal(brand.hash, base.hash);
+
+  const delta = planDelta(base, [{ ...a, name: 'א חדש' }]);
+  assert.equal(delta.deleted.size, 0, 'a delta never deletes');
+  assert.deepEqual(delta.prices.map((i) => i.code), ['1']);
+  assert.equal(delta.priceChanges, 0, 'name only');
+  assert.equal(delta.hash, stateHash(rowsForItems([{ ...a, name: 'א חדש' }, b])));
+});

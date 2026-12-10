@@ -492,6 +492,8 @@ export interface BranchWriteResult {
   priceChanges: number;
   /** True when a delta file was already applied (cursor at or past it). */
   alreadyApplied?: boolean;
+  /** Product id of every barcode the write sent a price for. */
+  barcodeToId?: Map<string, number>;
 }
 
 /** Locks the branch's stores row for the rest of the transaction (creating a
@@ -530,8 +532,8 @@ export interface FullBranchInput extends WriteControl {
   size: string;
   modified: string;
   items: ParsedItem[];
-  /** Hash of `items` (branchContentHash), recorded so an identical later
-   *  file can skip the write. */
+  /** Hash of the branch's price state after this write (the sync service's
+   *  stateHash), recorded so a later write can send only what changed. */
   contentHash?: string;
 }
 
@@ -582,45 +584,9 @@ export async function writeBranchFull(db: Db & TxDb, input: FullBranchInput): Pr
       rowsWritten: rows.length,
       rowsDeleted,
       priceChanges,
+      barcodeToId,
     };
   })) as BranchWriteResult;
-}
-
-export interface UnchangedBranchInput {
-  chainId: string;
-  storeCode: string;
-  file: string;
-  size: string;
-  modified: string;
-  /** The hash the branch's stored content must still have. */
-  contentHash: string;
-}
-
-/**
- * Records a new PriceFull file for a branch whose content is identical to what
- * was last written (same branchContentHash): its file signature, and its delta
- * cursor moved up to the file's timestamp, exactly as writeBranchFull would,
- * without touching a single price. Returns false, changing nothing, if the
- * branch's stored hash is no longer `contentHash` (then write it in full).
- */
-export async function recordUnchangedBranchFull(db: Db, input: UnchangedBranchInput): Promise<boolean> {
-  const ts = fileTimestamp(input.file) || null;
-  const rows = await db`
-    update stores set
-      last_price_file = ${input.file},
-      last_price_size = ${input.size},
-      last_price_modified = ${input.modified},
-      last_delta_ts = case
-        when ${ts}::text is null then last_delta_ts
-        when last_delta_ts is null or last_delta_ts < ${ts}::text then ${ts}::text
-        else last_delta_ts
-      end,
-      updated_at = now()
-    where chain_id = ${input.chainId} and store_code = ${input.storeCode}
-      and last_price_hash = ${input.contentHash}
-    returning id
-  `;
-  return rows.length > 0;
 }
 
 export interface DeltaBranchInput extends WriteControl {
@@ -671,6 +637,9 @@ export async function writeBranchDelta(db: Db & TxDb, input: DeltaBranchInput): 
       update stores set
         last_delta_file = case when last_delta_ts is null or last_delta_ts < ${ts} then ${input.file} else last_delta_file end,
         last_delta_ts = case when last_delta_ts is null or last_delta_ts < ${ts} then ${ts} else last_delta_ts end,
+        -- The branch's prices changed without a known state: whoever writes
+        -- it next by difference must write it in full first.
+        last_price_hash = null,
         updated_at = now()
       where id = ${store.id}
     `;
@@ -680,6 +649,130 @@ export async function writeBranchDelta(db: Db & TxDb, input: DeltaBranchInput): 
       rowsWritten: rows.length,
       rowsDeleted: 0,
       priceChanges,
+      barcodeToId,
     };
   })) as BranchWriteResult;
+}
+
+export interface BranchChangesInput extends WriteControl {
+  chainId: string;
+  storeCode: string;
+  /** 'full': a PriceFull snapshot (records its file signature, like
+   *  writeBranchFull). 'delta': a Price file (moves the delta cursor, like
+   *  writeBranchDelta). */
+  kind: 'full' | 'delta';
+  file: string;
+  /** HEAD signature of a full file. */
+  size?: string;
+  modified?: string;
+  /** Delta only: apply even if the cursor is at or past this file. */
+  force?: boolean;
+  /** The branch's stored state hash the changes apply on top of. */
+  baseHash: string;
+  /** The branch's state hash once they're applied. */
+  newHash: string;
+  /** Items whose product row must be upserted: barcodes new to this branch,
+   *  or whose product fields changed. */
+  products: ParsedItem[];
+  /** Items whose price row is new or changed. */
+  prices: ParsedItem[];
+  /** Product ids of the branch's barcodes as last written. */
+  knownIds: Map<string, number>;
+  /** Product ids whose price rows the branch no longer lists. */
+  deleteProductIds: number[];
+}
+
+export interface BranchChangesResult extends BranchWriteResult {
+  /** False when the stored state hash isn't `baseHash` (nothing written):
+   *  write the branch in full instead. */
+  applied: boolean;
+}
+
+/**
+ * Writes only what changed in a branch since its last write, worked out by
+ * the caller from its own copy of that write. Valid only on top of the exact
+ * state the caller diffed against: the branch's `last_price_hash` is checked
+ * under the row lock, and if it isn't `baseHash` nothing is written and
+ * `applied` is false. On success the hash becomes `newHash`. Products are
+ * upserted first in short transactions of their own, as in writeBranchFull.
+ */
+export async function writeBranchChanges(db: Db & TxDb, input: BranchChangesInput): Promise<BranchChangesResult> {
+  const ts = fileTimestamp(input.file) || null;
+  if (input.kind === 'delta' && !ts) throw new Error(`delta file name has no timestamp: ${input.file}`);
+  const notApplied = (storeId = 0): BranchChangesResult => ({
+    applied: false, storeId, productIds: [], rowsWritten: 0, rowsDeleted: 0, priceChanges: 0,
+  });
+
+  const barcodeToId = new Map(input.knownIds);
+  if (input.products.length) {
+    for (const [barcode, id] of await upsertProductsCommitted(db, input.products, input)) barcodeToId.set(barcode, id);
+  }
+
+  try {
+    return (await db.begin(async (tx) => {
+      const check = () => input.signal?.throwIfAborted();
+      await limitStatements(tx, input);
+      const store = await lockStoreRow(tx, input.chainId, input.storeCode);
+      if (store.lastPriceHash !== input.baseHash) return notApplied(store.id);
+      if (input.kind === 'delta' && !input.force && store.lastDeltaTs && store.lastDeltaTs >= ts!) {
+        return { applied: true, storeId: store.id, productIds: [], rowsWritten: 0, rowsDeleted: 0, priceChanges: 0, alreadyApplied: true };
+      }
+      check();
+
+      const rows = priceRowsFor(input.prices, store.id, barcodeToId);
+      const expected = new Set(input.prices.map((i) => i.code)).size;
+      if (rows.length !== expected) throw new Error(`${expected - rows.length} changed items have no product id`);
+      await upsertPrices(tx, rows);
+      check();
+
+      let rowsDeleted = 0;
+      if (input.deleteProductIds.length) {
+        const result = await tx`
+          delete from prices where store_id = ${store.id} and product_id = any(${input.deleteProductIds})
+        `;
+        rowsDeleted = result.count;
+      }
+      check();
+
+      if (input.kind === 'full') {
+        await tx`
+          update stores set
+            last_price_file = ${input.file},
+            last_price_size = ${input.size ?? null},
+            last_price_modified = ${input.modified ?? null},
+            last_price_hash = ${input.newHash},
+            last_delta_ts = case
+              when ${ts}::text is null then last_delta_ts
+              when last_delta_ts is null or last_delta_ts < ${ts}::text then ${ts}::text
+              else last_delta_ts
+            end,
+            updated_at = now()
+          where id = ${store.id}
+        `;
+      } else {
+        await tx`
+          update stores set
+            last_delta_file = case when last_delta_ts is null or last_delta_ts < ${ts} then ${input.file} else last_delta_file end,
+            last_delta_ts = case when last_delta_ts is null or last_delta_ts < ${ts} then ${ts} else last_delta_ts end,
+            last_price_hash = ${input.newHash},
+            updated_at = now()
+          where id = ${store.id}
+        `;
+      }
+      return {
+        applied: true,
+        storeId: store.id,
+        productIds: [...rows.map((r) => r.product_id), ...input.deleteProductIds],
+        rowsWritten: rows.length,
+        rowsDeleted,
+        priceChanges: 0,
+        barcodeToId,
+      };
+    })) as BranchChangesResult;
+  } catch (err) {
+    // A product id from the caller's copy no longer exists (the catalog was
+    // changed behind the service's back): not applied, write it in full.
+    if ((err as { code?: string }).code === '23503') return notApplied();
+    throw err;
+  }
 }

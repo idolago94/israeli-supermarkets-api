@@ -181,7 +181,9 @@ export async function syncChainFullV2(
     priceRowsDeleted += await deleteStalePrices(storeRow.id, rows.map((r) => r.product_id));
 
     await sql`
-      update stores set last_price_file = ${file}, last_price_size = ${size}, last_price_modified = ${modified}, updated_at = now()
+      update stores set last_price_file = ${file}, last_price_size = ${size}, last_price_modified = ${modified},
+        -- Written outside the sync service: its copy of this branch is stale.
+        last_price_hash = null, updated_at = now()
       where id = ${storeRow.id}
     `;
   }

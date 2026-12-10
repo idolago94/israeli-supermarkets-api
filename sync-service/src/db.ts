@@ -177,6 +177,27 @@ const MIGRATIONS: string[] = [
     updated_at integer not null
   );
   `,
+  // 2 — the service's copy of what it last wrote for each branch (branchMirror.ts)
+  `
+  create table branch_mirror_state (
+    chain_id text not null,
+    store_code text not null,
+    hash text not null,
+    updated_at integer not null,
+    primary key (chain_id, store_code)
+  ) without rowid;
+
+  create table branch_mirror_items (
+    chain_id text not null,
+    store_code text not null,
+    barcode text not null,
+    product_id integer not null,
+    price real not null,
+    price_key text not null,
+    product_key text not null,
+    primary key (chain_id, store_code, barcode)
+  ) without rowid;
+  `,
 ];
 
 /** Default schedule (Asia/Jerusalem): branch list at 02:30, full at 03:00
