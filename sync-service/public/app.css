@@ -206,6 +206,12 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0 0; padding: 
 .logs .ctx { color: var(--ink-soft); overflow-wrap: anywhere; }
 .filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; align-items: end; }
 
+details.filter-box > summary { display: none; }
+@media (max-width: 600px) {
+  details.filter-box > summary { display: list-item; font-size: 0.95rem; font-weight: 600; color: var(--ink); margin: 0 0 10px; padding: 10px 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; }
+  details.filter-box[open] > summary { margin-bottom: 8px; }
+}
+
 /* ─── Trends ──────────────────────────────────────────────────────────────── */
 .chart { width: 100%; height: 200px; display: block; }
 .chart .axis { stroke: var(--line); }
@@ -221,15 +227,92 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0 0; padding: 
 #toast.err { background: var(--fail); color: #fff; }
 @media (prefers-reduced-motion: no-preference) { #toast { transition: opacity 0.2s; } }
 
+/* Grid and flex children may shrink below their content, so a long file
+   name or a wide table scrolls inside its panel, not the whole page. */
+.split > *, .stack > *, .panel, .chain-line > *, .tl-row > * { min-width: 0; }
+.split.two { grid-template-columns: 1fr 1fr; }
+.show-sm { display: none; }
+
 @media (max-width: 900px) {
-  .split { grid-template-columns: 1fr; }
+  .split, .split.two { grid-template-columns: 1fr; }
 }
+
+/* ─── Phones ──────────────────────────────────────────────────────────────── */
 @media (max-width: 600px) {
-  main { padding: 16px; }
-  .topbar { padding: 10px 16px; gap: 12px; flex-wrap: wrap; }
-  .topbar nav { order: 3; width: 100%; }
-  .warning { padding: 10px 16px; }
-  .chain-line { grid-template-columns: 1fr; gap: 4px; }
-  .tl-row { grid-template-columns: 80px 1fr 64px; }
+  body { font-size: 15px; }
+  main { padding: 14px 12px calc(28px + env(safe-area-inset-bottom)); }
+  h1 { font-size: 1.35rem; }
+  .panel { padding: 14px; border-radius: 12px; }
+  .stack > * + * { margin-top: 14px; }
+
+  /* Top bar: brand and live state on one line, the sections as a full-width
+     row of tabs under them. */
+  .topbar {
+    flex-wrap: wrap; gap: 6px 12px; justify-content: space-between;
+    padding: calc(10px + env(safe-area-inset-top)) 12px 0;
+  }
+  .topbar nav { order: 3; flex: 1 0 100%; margin: 0 -12px; padding: 0 8px; gap: 0; scrollbar-width: none; }
+  .topbar nav::-webkit-scrollbar { display: none; }
+  .topbar nav a { padding: 10px 12px; border-radius: 0; border-bottom: 2px solid transparent; }
+  .topbar nav a.active { background: none; border-bottom-color: var(--tag); }
+  .warning { padding: 10px 12px; }
+
+  .page-head { margin-bottom: 14px; gap: 10px; }
+  .page-head > .row { width: 100%; }
+  .page-head > .row > button, .page-head > .row > .btn { flex: 1 1 auto; text-align: center; }
+  .page-head form.row { width: 100%; }
+  .page-head form.row select { flex: 1; }
+  button, .btn { padding: 10px 14px; }
+  input, select { padding: 9px 10px; font-size: 16px; } /* 16px: no zoom on focus in iOS */
+  .checks label { padding: 4px 0; }
+  .facts { gap: 4px 12px; }
+
+  .chain-line { grid-template-columns: 1fr auto; gap: 4px 10px; }
+  .chain-line .progress { grid-column: 1 / -1; grid-row: 2; }
+  .tags { grid-template-columns: repeat(auto-fill, minmax(42px, 1fr)); gap: 4px; }
+  .tagcell { height: 34px; }
+  .legend { gap: 4px 10px; }
+  .tl-row { grid-template-columns: 92px 1fr 56px; gap: 8px; }
+  .tl-row > div:first-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 0.85rem; }
+  .tl-meta { grid-column: 1 / -1; }
   .hide-sm { display: none; }
+  .show-sm { display: inline; }
+  td, th { padding: 7px 6px; }
+
+  /* Runs: two lines per run — id, type, status / start time, duration. */
+  table.runs thead { display: none; }
+  table.runs tr { display: grid; grid-template-columns: auto 1fr auto; grid-template-areas: "id type status" "id when took"; align-items: center; column-gap: 10px; padding: 8px 2px; border-bottom: 1px solid var(--line); }
+  table.runs tr:last-child { border-bottom: 0; }
+  table.runs td { padding: 0; border: 0; }
+  table.runs .c-id { grid-area: id; align-self: start; }
+  table.runs .c-id .small { display: block; }
+  table.runs .c-type { grid-area: type; font-weight: 600; }
+  table.runs .c-status { grid-area: status; text-align: right; }
+  table.runs .c-when { grid-area: when; color: var(--ink-soft); font-size: 0.85rem; }
+  table.runs .c-took { grid-area: took; color: var(--ink-soft); font-size: 0.85rem; }
+
+  /* Logs, failed branches, schedules: each row wraps, with the long text on a
+     line of its own instead of a column one word wide. */
+  table.logs tbody tr, table.stack-sm tbody tr, table.sched tbody tr {
+    display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; padding: 8px 2px; border-bottom: 1px solid var(--line);
+  }
+  table.logs td, table.stack-sm td, table.sched td { padding: 0; border: 0; }
+  table.logs td:last-child, table.stack-sm td.wide { flex: 1 0 100%; }
+  table.logs tr:last-child, table.stack-sm tr:last-child, table.sched tr:last-child { border-bottom: 0; }
+  table.stack-sm thead, table.sched thead { display: none; }
+  table.sched td:first-child { flex: 1 0 100%; }
+  table.sched td:nth-child(2) { order: 1; flex: 1; }
+  table.sched td:nth-child(5) { order: 2; }
+  table.sched td:nth-child(3), table.sched td:nth-child(4) { order: 3; font-size: 0.85rem; color: var(--ink-soft); }
+  table.sched td:nth-child(3) { flex: 1 0 100%; }
+  table.sched form.row { flex-wrap: nowrap; gap: 8px; }
+  table.sched input { width: 100%; min-width: 0; flex: 1; }
+
+  .filters { grid-template-columns: 1fr 1fr; }
+  .filters > label[style] { grid-column: 1 / -1 !important; }
+  .filters button { grid-column: 1 / -1; }
+  .heat-row { grid-template-columns: 74px 1fr; }
+  .heat-cells { grid-auto-columns: minmax(4px, 14px); overflow-x: auto; }
+  .chart { height: 160px; }
+  #toast { bottom: calc(16px + env(safe-area-inset-bottom)); }
 }
