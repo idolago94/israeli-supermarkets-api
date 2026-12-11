@@ -7,12 +7,9 @@ import { ParsedStore } from './stores';
 //
 // Every write the v2 sync makes, as functions that take the connection (or an
 // open transaction) as their first argument instead of importing lib/pg.ts.
-// Two callers:
-//   - lib/syncV2.ts, the Vercel /api/v2/sync/full endpoint, which passes the
-//     shared pooled client;
-//   - sync-service/, the local sync service, which opens its own client and
-//     writes each branch in its own transaction (writeBranchFull /
-//     writeBranchDelta), so a branch either lands completely or not at all.
+// The caller is sync-service/, the local sync service, which opens its own
+// client and writes each branch in its own transaction (writeBranchFull /
+// writeBranchDelta), so a branch either lands completely or not at all.
 // Not importing lib/pg.ts also means loading this module never requires
 // DATABASE_URL, so it can be unit-tested and used by tooling.
 
@@ -54,7 +51,8 @@ export interface StoreRow {
   lastPriceModified: string | null;
   /** fileTimestamp() of the newest delta (or full) file applied to this branch. */
   lastDeltaTs: string | null;
-  /** Hash of the items the last full snapshot wrote (see branchContentHash). */
+  /** Hash of the branch's price state as last written by the sync service
+   *  (its stateHash), or null if the branch changed some other way. */
   lastPriceHash: string | null;
 }
 

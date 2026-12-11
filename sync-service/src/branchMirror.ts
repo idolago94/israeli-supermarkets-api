@@ -14,9 +14,9 @@ import type { DB } from './db';
 // write the service makes stores a hash of the branch's resulting state, both
 // here and in stores.last_price_hash; a write by difference is applied only if
 // the two still match (checked under the branch's row lock). Anything that
-// changes the branch otherwise (a delta written without the copy, the Vercel
-// sync, a reset) leaves the hashes different, and the next full file is written
-// in full, which rebuilds the copy.
+// changes the branch otherwise (a delta written without the copy, a reset)
+// leaves the hashes different, and the next full file is written in full,
+// which rebuilds the copy.
 
 export interface MirrorRow {
   productId: number;

@@ -7,21 +7,9 @@
 
 import { writeFileSync, mkdirSync } from 'fs';
 import { join } from 'path';
-import { ChainConfig, cerberusLogin, cerberusListFiles, pickLatestFile, downloadFile } from '../lib/cerberus';
+import { cerberusLogin, cerberusListFiles, pickLatestFile, downloadFile } from '../lib/cerberus';
 import { parsePriceItemsXml } from '../lib/parse';
-
-// Duplicated from lib/sync.ts (kept out of this script so importing it doesn't
-// pull in lib/mongo.ts, which throws at load time without MONGODB_URI set).
-const CHAINS: ChainConfig[] = [
-  { id: 'osher_ad', nameHe: 'אושר עד', username: 'osherad' },
-  { id: 'rami_levy', nameHe: 'רמי לוי', username: 'RamiLevi' },
-  { id: 'yohananof', nameHe: 'יוחננוף', username: 'yohananof' },
-  { id: 'tiv_taam', nameHe: 'טיב טעם', username: 'TivTaam' },
-];
-
-function findChain(id: string): ChainConfig | undefined {
-  return CHAINS.find((c) => c.id === id);
-}
+import { CHAINS, findChain } from '../lib/chains';
 
 async function main() {
   const chainId = process.argv[2];

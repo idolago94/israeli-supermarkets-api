@@ -107,21 +107,3 @@ export class FakeGitHub {
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 }
-
-/** Minimal VercelRequest/VercelResponse doubles for the sync endpoints. */
-export function fakeReqRes(query: Record<string, string>, headers: Record<string, string> = {}) {
-  const req: any = { method: 'POST', url: `/api/sync/x?${new URLSearchParams(query)}`, query, headers: { 'x-sync-secret': 'secret', ...headers } };
-  const res: any = {
-    statusCode: 200,
-    body: undefined as any,
-    status(code: number) {
-      this.statusCode = code;
-      return this;
-    },
-    json(body: unknown) {
-      this.body = body;
-      return this;
-    },
-  };
-  return { req, res };
-}

@@ -107,16 +107,16 @@ function branchSummary(b) {
 
 function runsTable(runs) {
   if (!runs.length) return '<p class="empty">No runs yet. Start one, or wait for the schedule.</p>';
-  return `<div class="table-wrap"><table>
+  return `<div class="table-wrap"><table class="runs">
     <thead><tr><th>Run</th><th>Type</th><th>Status</th><th>Started</th><th class="num">Took</th><th class="hide-sm">Branches</th><th class="hide-sm">Price changes</th></tr></thead>
     <tbody>${runs.map((r) => {
       const b = (r.summary && r.summary.branches) || {};
       return `<tr class="clickable" data-href="#/runs/${r.id}">
-        <td><a href="#/runs/${r.id}">#${r.id}</a> <span class="muted small">${esc(TRIGGER_LABEL[r.trigger] || r.trigger)}</span></td>
-        <td>${esc(TYPE_LABEL[r.type] || r.type)}</td>
-        <td>${status(r.status)}${r.status === 'skipped' && r.reason ? `<div class="muted small">${esc(r.reason)}</div>` : ''}</td>
-        <td class="nowrap">${fmtTime(r.started_at || r.created_at)}</td>
-        <td class="num nowrap">${r.status === 'skipped' ? '—' : fmtDur(r.duration_ms)}</td>
+        <td class="c-id"><a href="#/runs/${r.id}">#${r.id}</a> <span class="muted small">${esc(TRIGGER_LABEL[r.trigger] || r.trigger)}</span></td>
+        <td class="c-type">${esc(TYPE_LABEL[r.type] || r.type)}</td>
+        <td class="c-status">${status(r.status)}${r.status === 'skipped' && r.reason ? `<div class="muted small">${esc(r.reason)}</div>` : ''}</td>
+        <td class="c-when nowrap">${fmtTime(r.started_at || r.created_at)}</td>
+        <td class="c-took num nowrap">${r.status === 'skipped' ? '—' : fmtDur(r.duration_ms)}</td>
         <td class="hide-sm">${b.total ? branchSummary(b) : '<span class="muted">—</span>'}</td>
         <td class="hide-sm num">${r.summary && r.summary.priceChanges != null ? n(r.summary.priceChanges) : '—'}</td>
       </tr>`;
@@ -339,9 +339,9 @@ async function renderRun(id) {
     </section>
 
     ${failedTasks.length ? `<section class="panel" style="margin-top:20px"><h2>Failed branches</h2>
-      <div class="table-wrap"><table><thead><tr><th>Branch</th><th>Step</th><th>Error</th><th class="num">Attempts</th></tr></thead><tbody>
+      <div class="table-wrap"><table class="stack-sm"><thead><tr><th>Branch</th><th>Step</th><th>Error</th><th class="num">Attempts</th></tr></thead><tbody>
       ${failedTasks.map((t) => `<tr class="clickable" data-href="#/tasks/${t.id}"><td><a href="#/tasks/${t.id}">${esc(t.chain_id)}/${esc(t.store_code)}</a></td>
-        <td>${esc(t.error_stage)}</td><td>${esc(t.error)}</td><td class="num">${t.attempts}</td></tr>`).join('')}
+        <td class="muted">${esc(t.error_stage)}</td><td class="wide">${esc(t.error)}</td><td class="num muted">${t.attempts > 1 ? `${t.attempts} attempts` : ''}</td></tr>`).join('')}
       </tbody></table></div></section>` : ''}`;
 
   bindRowLinks(app);
@@ -474,6 +474,8 @@ async function renderLogs(q) {
   const v = (k) => esc(q.get(k) || '');
   app.innerHTML = `
     <div class="page-head"><h1>Logs</h1></div>
+    <details class="filter-box" ${!window.matchMedia('(max-width: 600px)').matches || [...params.keys()].some((k) => k !== 'limit') ? 'open' : ''}>
+    <summary>Filters${[...params.keys()].filter((k) => k !== 'limit').length ? ` (${[...params.keys()].filter((k) => k !== 'limit').length} on)` : ''}</summary>
     <form class="panel filters" id="f">
       <label class="field"><span>Level</span><select name="level">
         <option value="">Everything</option>${['debug', 'info', 'warn', 'error'].map((l) => `<option value="${l}" ${q.get('level') === l ? 'selected' : ''}>${l} and up</option>`).join('')}</select></label>
@@ -484,6 +486,7 @@ async function renderLogs(q) {
       <label class="field" style="grid-column: span 2"><span>Search</span><input name="q" type="search" value="${v('q')}" placeholder="Text in the message or context"></label>
       <button class="primary" type="submit">Filter</button>
     </form>
+    </details>
     <section class="panel" style="margin-top:20px">${logTable(logs, true)}
       ${logs.length === 300 ? `<p style="margin:12px 0 0"><a href="#/logs?${(() => { const p = new URLSearchParams(params); p.set('before', logs[logs.length - 1].id); p.delete('limit'); return p; })()}">Older lines</a></p>` : ''}
     </section>`;
@@ -543,7 +546,7 @@ async function renderTrends(q) {
               return `<i style="background:${bg}" title="${day}: ${r.failed} of ${r.total} failed"></i>`;
             }).join('')}</div></div>`).join('')}</div>` : '<p class="empty">No branch history yet.</p>'}
       </section>
-      <div class="split" style="grid-template-columns:1fr 1fr">
+      <div class="split two">
         <section class="panel"><h2>Chains</h2><table><thead><tr><th>Chain</th><th class="num">Runs</th><th class="num">Failed</th><th class="num">Avg time</th></tr></thead><tbody>
           ${d.chain_jobs.map((c) => `<tr><td>${chainName(c.chain_id)}</td><td class="num">${n(c.total)}</td><td class="num">${n(c.failed)}</td><td class="num">${fmtDur(Math.round(c.avg_duration_ms || 0))}</td></tr>`).join('')}
         </tbody></table></section>
@@ -565,13 +568,13 @@ async function renderSchedules() {
   app.innerHTML = `
     <div class="page-head"><div><h1>Schedule</h1>
       <p class="muted" style="margin:6px 0 0">Cron patterns in ${esc(tz)} time. Only one run happens at a time: a run that falls due while another is going is recorded as skipped.</p></div></div>
-    <section class="panel"><div class="table-wrap"><table>
+    <section class="panel"><div class="table-wrap"><table class="sched">
       <thead><tr><th>Run</th><th>Pattern</th><th>Next</th><th>Last fired</th><th></th></tr></thead>
       <tbody>${list.map((s) => `<tr>
         <td><b>${esc(TYPE_LABEL[s.run_type])}</b><div class="muted small">${esc(s.name)}</div></td>
         <td><form class="row" data-cron="${esc(s.name)}"><input name="cron" class="mono" value="${esc(s.cron)}" size="16" aria-label="Cron pattern for ${esc(s.name)}"><button type="submit">Save</button></form></td>
         <td>${s.paused ? '<span class="status s-cancelled">Paused</span>' : `${fmtTime(s.next_at)} <span class="muted small">${fmtRel(s.next_at)}</span>`}</td>
-        <td class="small">${fmtTime(s.last_fired_at)}</td>
+        <td class="small"><span class="show-sm muted">Last fired </span>${fmtTime(s.last_fired_at)}</td>
         <td><button data-pause="${esc(s.name)}" data-paused="${s.paused}">${s.paused ? 'Resume' : 'Pause'}</button></td>
       </tr>`).join('')}</tbody></table></div>
       <p class="muted small" style="margin:12px 0 0">Defaults: branch list <span class="mono">30 2 * * *</span>, full <span class="mono">0 3 * * *</span>, deltas <span class="mono">0 0-2,4-23 * * *</span> (every hour except 03:00).</p>

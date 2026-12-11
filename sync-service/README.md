@@ -65,9 +65,9 @@ and logs.
 - **The copy is checked before it's trusted.** Each write stores a hash of the
   branch's resulting state both in the copy and in `stores.last_price_hash`. A
   write by difference is applied only if the two match, checked under the
-  branch's row lock. If the branch changed any other way (the Vercel sync, a
-  reset, a delta applied without a copy), the hashes differ and the next full
-  file is written in full, which rebuilds the copy. Forced and replayed runs
+  branch's row lock. If the branch changed any other way (a reset,
+  a delta applied without a copy), the hashes differ and the next full file
+  is written in full, which rebuilds the copy. Forced and replayed runs
   always write in full. After a fresh install, the first full run writes every
   branch in full.
 - **One writer.** Downloads and parsing run in parallel, but every catalog
@@ -204,6 +204,11 @@ deduplicated by fingerprint, with flow `local-<type>` and a link to the run in
 the dashboard. Set `SYNC_ISSUES_GITHUB_TOKEN` and `SYNC_ISSUES_GITHUB_REPO` to
 turn it on.
 
+A report that doesn't get through (GitHub or the network down, or reporting
+not configured yet when the run ended) is retried when the service starts and
+every 10 minutes, for runs from the last `SYNC_REPORT_RETRY_HOURS` (24). So a
+run that fails because the internet is down is reported once it's back.
+
 ## Tests
 
 ```bash
@@ -219,7 +224,6 @@ deadlocks.
 
 ## Cutover
 
-Run the service alongside the current setup for a week. Then turn off the
-GitHub Actions workflow (`.github/workflows/catalog-sync.yml`) and the
-`/api/sync/*` and `/api/v2/sync/*` endpoints, leaving Vercel with only the read
-API.
+Done in LAG-214: the GitHub Actions workflow and the `/api/sync/*` and
+`/api/v2/sync/*` endpoints are gone, and this service is the only sync. The
+Vercel deployment serves only the read API.

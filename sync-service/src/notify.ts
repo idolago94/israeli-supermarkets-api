@@ -50,17 +50,34 @@ export function buildRunFailures(repo: Repo, run: RunRow): SyncFailure[] {
   return failures;
 }
 
+export type Notifier = ((run: RunRow) => Promise<void>) & {
+  /** Reports runs from the last `hours` whose report didn't get through
+   *  (GitHub unreachable, the network down, reporting not configured yet). */
+  retryUnreported(hours: number, now?: number): Promise<number>;
+};
+
 export function makeNotifier(
   repo: Repo,
   config: ServiceConfig,
   log: Logger,
   reporter: IssueReporterConfig | null = issueReporterConfigFromEnv(),
-): (run: RunRow) => Promise<void> {
-  return async (run) => {
+): Notifier {
+  // A run being reported right now isn't picked up by a retry at the same time.
+  const inFlight = new Set<number>();
+  // Issues opened by this process, so reports in quick succession (several
+  // runs retried at once) comment on them instead of opening duplicates.
+  if (reporter) reporter = { ...reporter, recentIssues: reporter.recentIssues ?? new Map() };
+
+  const notify = async (run: RunRow): Promise<void> => {
     if (run.status !== 'partial' && run.status !== 'failed') return;
+    if (inFlight.has(run.id)) return;
+    inFlight.add(run.id);
     try {
       const failures = buildRunFailures(repo, run);
-      if (!failures.length) return;
+      if (!failures.length) {
+        repo.updateRun(run.id, { notified: 1 });
+        return;
+      }
       const url = `${config.publicUrl}/#/runs/${run.id}`;
       const result = await reportSyncFailuresSafely(
         failures,
@@ -77,6 +94,20 @@ export function makeNotifier(
       log.info(`failure report: ${result.status}`, { runId: run.id, issues: result.issues.map((i) => i.url) });
     } catch (err) {
       log.error('failure notification crashed', { runId: run.id, error: errorMessage(err) });
+    } finally {
+      inFlight.delete(run.id);
     }
   };
+
+  const retryUnreported = async (hours: number, now = Date.now()): Promise<number> => {
+    if (!reporter) return 0;
+    const runs = repo.unreportedRuns(now - hours * 3_600_000);
+    for (const run of runs) {
+      log.info(`reporting the failures of run #${run.id} again`, { runId: run.id });
+      await notify(run);
+    }
+    return runs.length;
+  };
+
+  return Object.assign(notify, { retryUnreported });
 }
