@@ -7,12 +7,9 @@ import { ParsedStore } from './stores';
 //
 // Every write the v2 sync makes, as functions that take the connection (or an
 // open transaction) as their first argument instead of importing lib/pg.ts.
-// Two callers:
-//   - lib/syncV2.ts, the Vercel /api/v2/sync/full endpoint, which passes the
-//     shared pooled client;
-//   - sync-service/, the local sync service, which opens its own client and
-//     writes each branch in its own transaction (writeBranchFull /
-//     writeBranchDelta), so a branch either lands completely or not at all.
+// The caller is sync-service/, the local sync service, which opens its own
+// client and writes each branch in its own transaction (writeBranchFull /
+// writeBranchDelta), so a branch either lands completely or not at all.
 // Not importing lib/pg.ts also means loading this module never requires
 // DATABASE_URL, so it can be unit-tested and used by tooling.
 

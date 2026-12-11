@@ -213,7 +213,6 @@ deadlocks.
 
 ## Cutover
 
-Run the service alongside the current setup for a week. Then turn off the
-GitHub Actions workflow (`.github/workflows/catalog-sync.yml`) and the
-`/api/sync/*` and `/api/v2/sync/*` endpoints, leaving Vercel with only the read
-API.
+Done in LAG-214: the GitHub Actions workflow and the `/api/sync/*` and
+`/api/v2/sync/*` endpoints are gone, and this service is the only sync. The
+Vercel deployment serves only the read API.

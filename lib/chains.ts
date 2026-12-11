@@ -1,9 +1,8 @@
 import { ChainConfig } from './cerberus';
 
 // ─── Chain config ───────────────────────────────────────────────────────────
-// Shared between v1 (lib/sync.ts, Mongo) and v2 (lib/syncV2.ts, Postgres) —
-// deliberately dependency-free (no lib/mongo import) so loading a v2 route
-// never requires MONGODB_URI to be set.
+// Used by the sync service and the tooling — deliberately dependency-free (no
+// lib/mongo import) so loading it never requires MONGODB_URI to be set.
 //
 // ids must match the keys written into products.prices and the INDEXED_CHAINS
 // list in mongo.ts.

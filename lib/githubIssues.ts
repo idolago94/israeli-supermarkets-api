@@ -9,10 +9,9 @@ import { SyncFailure, normalizeMessage } from './syncFailures';
 // occurrence instead of a duplicate issue. Every occurrence's details stay on
 // the issue, as the opening body or as a comment.
 //
-// Uses the REST API over the global fetch — no Octokit dependency. Used both
-// by the sync endpoints on Vercel (lib/syncEndpoint.ts) and by the scheduler's
-// fallback step (scripts/report-sync-failures.ts), so like syncFailures.ts it
-// imports nothing that needs a database.
+// Uses the REST API over the global fetch — no Octokit dependency. Used by the
+// sync service (sync-service/src/notify.ts). Like syncFailures.ts it imports
+// nothing that needs a database.
 //
 // Reporting is strictly best-effort: reportSyncFailuresSafely never throws, is
 // bounded by a deadline, and only logs its own problems — a GitHub outage or a
