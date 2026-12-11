@@ -5,13 +5,12 @@ import { createHash } from 'crypto';
 // Every failure a sync run sees — a whole flow throwing, or a single branch
 // file failing inside a flow that otherwise carries on — is captured as a
 // SyncFailure: which flow, which stage of it, the chain/store/file it was
-// working on, and the original error with its stack. The sync endpoints return
-// these in their JSON response and hand them to lib/githubIssues.ts, so a
-// failure that the sync code deliberately swallows (to keep the other ~99
-// branches going) is still reported instead of only reaching a log line.
+// working on, and the original error with its stack. The sync service hands
+// these to lib/githubIssues.ts, so a failure that the sync code deliberately
+// swallows (to keep the other ~99 branches going) is still reported instead of
+// only reaching a log line.
 //
-// Deliberately dependency-free (no Mongo/Postgres import) so the GitHub
-// Actions reporting script can load it without any database configured.
+// Deliberately dependency-free (no Mongo/Postgres import).
 
 /** The step within a flow that failed. */
 export type SyncStage =

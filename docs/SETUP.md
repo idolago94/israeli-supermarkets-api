@@ -1,30 +1,29 @@
 # הגדרת שירות הקטלוג — מה צריך להגדיר כדי שהכל יעבוד
 
-מסמך זה מרכז את **כל** ההגדרות הנדרשות כדי שהקטלוג יעבוד מקצה לקצה: מסד הנתונים
-(MongoDB Atlas), הפריסה (Vercel), והמתזמן (GitHub Actions). צד האפליקציה מתועד
-בריפו של האפליקציה — [`marketing-app`](https://github.com/idolago94/marketing-app).
+מסמך זה מרכז את **כל** ההגדרות הנדרשות כדי שהקטלוג יעבוד מקצה לקצה: מסד הנתונים,
+הפריסה של ה-API לקריאה (Vercel), ושירות הסנכרון שרץ על השרת הביתי. צד האפליקציה
+מתועד בריפו של האפליקציה — [`marketing-app`](https://github.com/idolago94/marketing-app).
 
 ## מפת הרכיבים
 
 ```
-GitHub Actions (cron)                           ← המתזמן: מתי לסנכרן
-   │  POST /api/sync/{full|deltas}?chain=…  (x-sync-secret)
+שרת ביתי: sync-service                          ← סנכרון: scrape Cerberus → parse → write
+   │  (דלתות כל שעה, רשימת סניפים וסנכרון מלא כל לילה)
    ▼
-השירות הזה (Vercel)                             ← סנכרון + שליפה
-   │  scrape Cerberus → parse → upsert / read
-   ▼
-MongoDB Atlas                                   ← האחסון: products, syncState
+Postgres (קטלוג v2)                             ← האחסון
    ▲
-   │  GET /api/products/*  (x-api-key)
+   │  GET /api/products/*, /api/v2/products/*  (x-api-key)
+השירות הזה (Vercel)                             ← קריאה בלבד
+   ▲
 Expo app                                        ← הצרכן: חיפוש והשוואת מחירים
 ```
 
-שלושה דברים צריך להגדיר, לפי הסדר: **MongoDB → Vercel → GitHub Actions**
-(ואז המפתחות באפליקציה).
+הפריסה ב-Vercel היא לקריאה בלבד: אין בה endpoints של סנכרון, אין cron ואין סוד
+כתיבה. הקטלוג הישן (v1, MongoDB) עדיין מוגש, אבל שום דבר כבר לא כותב אליו.
 
-> **מה השתנה:** בעבר המתזמן היה פונקציות Firebase מתוזמנות
-> (`syncCatalogFull` / `syncCatalogDeltas`) שישבו בריפו של האפליקציה ודרשו תוכנית
-> **Blaze**. המתזמן עבר לכאן, ל-GitHub Actions, ואותן פונקציות הוסרו מ-Firebase.
+> **מה השתנה:** הסנכרון רץ פעם דרך `/api/sync/*` ב-Vercel, שהופעל מ-workflow של
+> GitHub Actions. הוא עבר לשירות הסנכרון (`sync-service/`) שעל השרת הביתי, וה-endpoints
+> וה-workflow הוסרו.
 
 ---
 
@@ -61,56 +60,25 @@ Expo app                                        ← הצרכן: חיפוש וה�
    | `MONGODB_URI` | מחרוזת החיבור משלב 1 |
    | `MONGODB_DB` | `catalog` (או השם שבחרת) |
    | `CATALOG_API_KEY` | מחרוזת אקראית ארוכה — האפליקציה שולחת אותה ב-`x-api-key` |
-   | `SYNC_SECRET` | מחרוזת אקראית ארוכה **אחרת** — נדרשת כדי להפעיל סנכרון |
+   | `DATABASE_URL` | מחרוזת חיבור **pooled** ל-Postgres (קטלוג v2) |
 
    ליצירת מחרוזת אקראית: `openssl rand -hex 32`.
 3. פרוס (`vercel --prod`, או פשוט push ל-`main` אחרי הייבוא). שמור את כתובת
-   ה-production, למשל `https://israeli-supermarkets-api.vercel.app` — נזדקק לה בשלבים 3 ו-4.
-
-הגדרות ה-`maxDuration`/memory לפונקציות הסנכרון כבר מוגדרות ב-`vercel.json`.
+   ה-production, למשל `https://israeli-supermarkets-api.vercel.app` — נזדקק לה בשלב 4.
 
 ---
 
-## 3. GitHub Actions — המתזמן
+## 3. שירות הסנכרון (השרת הביתי)
 
-התזמון יושב ב-[`.github/workflows/catalog-sync.yml`](../.github/workflows/catalog-sync.yml)
-שבריפו הזה. אין בו לוגיקת קטלוג — הוא רק קורא ל-`/api/sync/*`.
+הסנכרון רץ ב-[`sync-service/`](../sync-service/README.md), על מכונה שפועלת כל הזמן.
+התקנה, שלב אחרי שלב: [`sync-service/SETUP.md`](../sync-service/SETUP.md).
 
-1. **Settings → Secrets and variables → Actions → New repository secret**,
-   הוסף שני סודות:
-
-   | סוד | ערך |
-   |---|---|
-   | `CATALOG_API_BASE` | כתובת הפריסה משלב 2, בלי `/` בסוף |
-   | `SYNC_SECRET` | **אותו ערך בדיוק** כמו `SYNC_SECRET` ב-Vercel |
-
-   > **חשוב:** אם הערכים לא זהים — ה-API יחזיר 401.
-2. זהו. ה-workflow ירוץ לפי הזמנים הבאים:
-
-   | ריצה | שעה (Asia/Jerusalem, שעון חורף) | cron (UTC) | פעולה |
-   |---|---|---|---|
-   | סנכרון מלא | כל לילה 03:00 | `0 1 * * *` | `POST /api/sync/full?chain=<id>` |
-   | סנכרוני דלתא | 07:00, 11:00, 15:00, 19:00 | `0 5,9,13,17 * * *` | `POST /api/sync/deltas?chain=<id>` |
-
-   ה-cron של GitHub מוגדר ב-UTC בלבד, ולכן השעות למעלה הן שעון **חורף** בישראל
-   (UTC+2); בשעון קיץ כל ריצה תתרחש שעה מאוחר יותר מקומית — לא משנה לרענון קטלוג.
-
-   כל ריצה מפעילה את הרשתות **אחת אחרי השנייה** (`?chain=<id>`), כדי שכל קריאה
-   תישאר הרחק מתקרת ה-300 שניות ורשת שנכשלת לא תפיל את השאר.
-3. **הרצה ידנית:** Actions → *catalog sync* → *Run workflow*, עם בחירת `mode`
-   (`full`/`deltas`), `chain`, ו-`force`. זה מחליף את פונקציית ה-HTTP הישנה
-   `syncCatalogNow`.
-
-4. **דיווח תקלות:** כל כשל בסנכרון — של רשת שלמה או של קובץ סניף בודד שדולג —
-   נפתח אוטומטית כ-issue בריפו עם התווית `sync-failure` (שלב שנכשל, רשת, סניף,
-   קובץ, שגיאה ו-stack, פרמטרים וקישור לריצה). אותה תקלה שחוזרת מתווספת כתגובה
-   ל-issue הפתוח במקום לפתוח חדש. לא צריך סוד נוסף — ה-workflow משתמש ב-`GITHUB_TOKEN`
-   של הריצה (`permissions: issues: write`). פרטים ב-README, "Failure reporting".
-
-> GitHub משבית workflows מתוזמנים בריפו שלא הייתה בו פעילות 60 יום. אם זה קורה,
-> מפעילים מחדש מלשונית Actions.
-
-לשינוי התדירות/שעות — ערוך את שורות ה-`cron:` ב-workflow.
+- **תזמון:** דלתות כל שעה, ורשימת סניפים וסנכרון מלא כל לילה. התזמונים מוגדרים
+  בדשבורד של השירות (http://localhost:4100 על השרת).
+- **הרצה ידנית:** מהדשבורד.
+- **דיווח תקלות:** כל ריצה שנגמרת `partial` או `failed` נפתחת כ-issue בריפו עם
+  התווית `sync-failure`. אותה תקלה שחוזרת מתווספת כתגובה ל-issue הפתוח. צריך
+  להגדיר `SYNC_ISSUES_GITHUB_TOKEN` ו-`SYNC_ISSUES_GITHUB_REPO` ב-`.env` של השירות.
 
 ---
 
@@ -130,14 +98,7 @@ EXPO_PUBLIC_CATALOG_API_KEY=<אותו-ערך-כמו-CATALOG_API_KEY-ב-Vercel>
 
 ## 5. הזרעה ראשונית ובדיקה
 
-לאחר הפריסה, מלא את הקטלוג פעם אחת (ב-MongoDB אין תקרת כתיבות יומית) — הכי פשוט
-דרך ההרצה הידנית של ה-workflow (שלב 3.3, `mode: full`, `chain: all`), או ידנית:
-
-```bash
-# כל הרשתות בבת אחת:
-curl -X POST -H "x-sync-secret: <SYNC_SECRET>" \
-  "https://israeli-supermarkets-api.vercel.app/api/sync/full"
-```
+לאחר ההתקנה, הפעל סנכרון מלא פעם אחת מהדשבורד של שירות הסנכרון.
 
 בדיקות שפיות:
 
@@ -179,24 +140,24 @@ https://israeli-supermarkets-api.vercel.app/admin.html
   לא דורס אותן.
 
 > **הערה על אבטחה:** עדכון המחלקות מוגן באותו `CATALOG_API_KEY` של הקריאות (שכבר
-> משובץ באפליקציה). אם חשוב לכם שכתיבות יהיו מוגבלות יותר, אפשר להסב את ה-PATCH
-> לאימות `SYNC_SECRET`.
+> משובץ באפליקציה). אם חשוב לכם שכתיבות יהיו מוגבלות יותר, צריך להוסיף ל-PATCH
+> סוד נפרד.
 
 ---
 
 ## 7. טבלת סיכום סודות (מי צריך להתאים למי)
 
-| סוד | Vercel | GitHub Actions | App (`.env`) | חייב להתאים? |
+| סוד | Vercel | שירות הסנכרון (`sync-service/.env`) | App (`.env`) | חייב להתאים? |
 |---|:---:|:---:|:---:|---|
 | `MONGODB_URI` | ✅ | | | — |
 | `MONGODB_DB` | ✅ | | | — |
+| `DATABASE_URL` | ✅ | ✅ `SYNC_DATABASE_URL` | | אותו מסד נתונים |
 | `CATALOG_API_KEY` | ✅ `CATALOG_API_KEY` | | ✅ `EXPO_PUBLIC_CATALOG_API_KEY` | **כן** — Vercel ↔ App |
-| `SYNC_SECRET` | ✅ `SYNC_SECRET` | ✅ `SYNC_SECRET` | | **כן** — Vercel ↔ Actions |
-| `SYNC_ISSUES_GITHUB_TOKEN` | אופציונלי — רק לדיווח issues מריצות שלא דרך ה-workflow | | | — |
-| כתובת ה-API | (זו כתובת הפריסה) | ✅ `CATALOG_API_BASE` | ✅ `EXPO_PUBLIC_CATALOG_API_BASE` | אותה כתובת |
+| `SYNC_ISSUES_GITHUB_TOKEN` | | ✅ | | — |
+| כתובת ה-API | (זו כתובת הפריסה) | | ✅ `EXPO_PUBLIC_CATALOG_API_BASE` | אותה כתובת |
 
-שני זוגות ה"חייב להתאים" הם נקודות הכשל הנפוצות ביותר. אם משהו מחזיר 401 —
-תבדוק אותם קודם.
+זוג ה"חייב להתאים" הוא נקודת הכשל הנפוצה ביותר. אם משהו מחזיר 401 — תבדוק
+אותו קודם.
 
 ---
 
@@ -204,15 +165,13 @@ https://israeli-supermarkets-api.vercel.app/admin.html
 
 | תסמין | סיבה סבירה |
 |---|---|
-| `/api/sync/*` מחזיר 401 | `SYNC_SECRET` ב-GitHub Actions ≠ `SYNC_SECRET` ב-Vercel |
 | `/api/products/*` מחזיר 401 | `EXPO_PUBLIC_CATALOG_API_KEY` (app) ≠ `CATALOG_API_KEY` (Vercel) |
 | שגיאת חיבור ל-Mongo בלוגים | `MONGODB_URI` שגוי, או ה-IP לא ב-Network Access |
-| הקטלוג ריק אחרי סנכרון | הסנכרון עוד לא רץ — הרץ הזרעה ידנית (שלב 5), ובדוק את הלוגים של Vercel |
-| ה-workflow המתוזמן לא רץ | הריפו לא היה פעיל 60 יום ו-GitHub השבית אותו, או שהסודות חסרים |
-| סנכרון חוצה את 300 שניות | ה-workflow כבר קורא per-chain; אם רשת בודדת חוצה, פצל לפי סניף (`storeId`) או העלה את `maxDuration` |
+| הקטלוג ריק אחרי סנכרון | הסנכרון עוד לא רץ — הרץ הזרעה ידנית (שלב 5), ובדוק את הדשבורד של שירות הסנכרון |
+| מחירים לא מתעדכנים | שירות הסנכרון לא רץ — `npm run doctor` ב-`sync-service/` על השרת |
 | נפתח issue עם התווית `sync-failure` | כשל בסנכרון — ה-issue מפרט שלב, רשת, סניף, קובץ, שגיאה וקישור ללוגים |
 | האפליקציה לא מוצאת מוצרים | לא בנית מחדש אחרי עדכון `.env`, או `EXPO_PUBLIC_CATALOG_API_BASE` שגוי |
 
 היכן לראות לוגים:
 - **Vercel:** Dashboard → Project → Deployments → Functions / Logs.
-- **GitHub Actions:** לשונית Actions → *catalog sync* → הריצה האחרונה.
+- **שירות הסנכרון:** הדשבורד (http://localhost:4100 על השרת), או `data/service.log`.

@@ -154,7 +154,7 @@ export async function stores(): Promise<Collection<StoreDoc>> {
 }
 
 // Chains whose prices we index on for the catalog's per-chain sort. Kept in
-// sync with the CHAINS list in lib/sync.ts.
+// sync with the CHAINS list in lib/chains.ts.
 const INDEXED_CHAINS = ['osher_ad', 'rami_levy', 'yohananof', 'tiv_taam'];
 
 /**

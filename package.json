@@ -2,7 +2,7 @@
   "name": "israeli-supermarkets-api",
   "version": "1.0.0",
   "private": true,
-  "description": "Price-comparison catalog API — MongoDB-backed catalog + Cerberus price-sync, deployed on Vercel and scheduled by GitHub Actions cron.",
+  "description": "Price-comparison catalog read API, deployed on Vercel. The Cerberus price sync runs in sync-service/.",
   "scripts": {
     "build": "tsc --noEmit",
     "test": "node --test --require ts-node/register/transpile-only tests/*.test.ts",
