@@ -359,7 +359,8 @@ test('deltas: each branch applies only its new Price files, oldest first, and a 
   await h.engine.idle();
   assert.equal(h.repo.getRun(runId)!.status, 'succeeded');
   assert.deepEqual(statusesByStore(h, runId), { 'chain_a/001': 'succeeded' });
-  assert.deepEqual(h.target.deltaWrites.map((w) => w.file), [d1, d2]);
+  assert.deepEqual(h.target.changeWrites.map((w) => w.file), [d1, d2]);
+  assert.equal(h.target.deltaWrites.length, 0, 'both written by difference');
   const prices = h.target.stores.get('chain_a')!.get('001')!.prices;
   assert.equal(prices.get('7290000000000'), 99, 'newest delta wins');
   assert.equal(prices.size, 150, 'a delta never deletes rows');
@@ -368,7 +369,7 @@ test('deltas: each branch applies only its new Price files, oldest first, and a 
   await h.engine.idle();
   assert.deepEqual(statusesByStore(h, second), { 'chain_a/001': 'skipped' });
   assert.equal(h.repo.tasksForRun(second)[0].skip_reason, 'no new delta file');
-  assert.equal(h.target.deltaWrites.length, 2);
+  assert.equal(h.target.changeWrites.length, 2);
 });
 
 test('deltas: a delta already applied before a crash is not applied twice', async () => {
@@ -473,7 +474,7 @@ test('a branch republished with the same content records the new file without re
   // Next day: every file is republished under a new name. 001 is identical,
   // 002 has a changed price.
   h.portal.addFile(CHAIN_A.username, fullName(NO_A, '001', '20261114-030000'), gz(priceXml('001', 150)));
-  h.portal.addFile(CHAIN_A.username, fullName(NO_A, '002', '20261114-030000'), gz(priceXml('002', 150, (i) => 6 + (i % 50))));
+  h.portal.addFile(CHAIN_A.username, fullName(NO_A, '002', '20261114-030000'), gz(priceXml('002', 150, (i) => (i === 7 ? 99 : 5 + (i % 50)))));
   h.portal.addFile(CHAIN_B.username, fullName(NO_B, '010', '20261114-030000'), gz(priceXml('010', 150)));
   const runId = h.engine.startRun({ type: 'full', trigger: 'manual' });
   await h.engine.idle();
@@ -484,20 +485,107 @@ test('a branch republished with the same content records the new file without re
   assert.match(status['chain_a/001'], /^skipped:unchanged content/);
   assert.equal(status['chain_a/002'], 'succeeded:', 'a real change is written');
   assert.match(status['chain_b/010'], /^skipped:unchanged content/);
-  assert.equal(h.target.fullWrites.length, 4, 'only 002 was written again');
-  assert.deepEqual(h.target.unchangedRecords.map((r) => r.storeCode).sort(), ['001', '010']);
+  assert.equal(h.target.fullWrites.length, 3, 'nothing was written in full again');
+  const byStore = Object.fromEntries(h.target.changeWrites.map((w) => [w.storeCode, w]));
+  assert.equal(byStore['001'].prices.length, 0);
+  assert.equal(byStore['002'].prices.length, 1, 'only the changed item is sent');
+  assert.equal(byStore['002'].prices[0].price, 99);
+  assert.equal(byStore['002'].products.length, 0, 'no product is new or changed');
+  const t002 = tasks.find((t) => t.store_code === '002')!;
+  assert.equal(parseJson<any>(t002.metrics, {}).priceChanges, 1);
   const a001 = h.target.stores.get('chain_a')!.get('001')!;
   assert.equal(a001.lastPriceFile, fullName(NO_A, '001', '20261114-030000'), 'the new file is recorded');
   assert.equal(a001.lastDeltaTs, '20261114030000', 'and the delta cursor moves up to it');
 });
 
-test('branchContentHash ignores item order but not prices', async () => {
-  const { branchContentHash } = await import('../src/engine');
-  const a = { code: '1', name: 'א', price: 5 };
-  const b = { code: '2', name: 'ב', price: 6 };
-  assert.equal(branchContentHash([a, b]), branchContentHash([b, a]));
-  assert.notEqual(branchContentHash([a, b]), branchContentHash([a, { ...b, price: 7 }]));
-  assert.notEqual(branchContentHash([a, b]), branchContentHash([a]));
+test('a full file is diffed against the last write: new, changed and removed items', async () => {
+  const h = harness();
+  publishChain(h, CHAIN_A, NO_A, ['001'], 150);
+  await h.engine.startRun({ type: 'full', trigger: 'manual', params: { chains: ['chain_a'] } });
+  await h.engine.idle();
+
+  // 150 → 160 items, minus item 3, one price changed.
+  const xml = priceXml('001', 160, (i) => (i === 10 ? 42 : 5 + (i % 50))).replace(/<Item><ItemCode>7290000000003<\/ItemCode>.*?<\/Item>/, '');
+  h.portal.addFile(CHAIN_A.username, fullName(NO_A, '001', '20261114-030000'), gz(xml));
+  await h.engine.startRun({ type: 'full', trigger: 'manual', params: { chains: ['chain_a'] } });
+  await h.engine.idle();
+
+  const [w] = h.target.changeWrites;
+  assert.equal(w.kind, 'full');
+  assert.equal(w.products.length, 10, 'the ten new barcodes');
+  assert.equal(w.prices.length, 11, 'ten new rows and one changed price');
+  assert.deepEqual(w.deleteProductIds, [h.target.products.get('7290000000003')]);
+  const store = h.target.stores.get('chain_a')!.get('001')!;
+  assert.equal(store.prices.size, 159);
+  assert.equal(store.prices.get('7290000000010'), 42);
+  // The copy now matches the catalog: its hash is the stored one.
+  assert.equal(h.engine.mirror.load('chain_a', '001')!.hash, store.lastPriceHash);
+  assert.equal(h.engine.mirror.load('chain_a', '001')!.rows.size, 159);
+});
+
+test('a branch changed behind the service is written in full, which rebuilds the copy', async () => {
+  const h = harness();
+  publishChain(h, CHAIN_A, NO_A, ['001']);
+  await h.engine.startRun({ type: 'full', trigger: 'manual', params: { chains: ['chain_a'] } });
+  await h.engine.idle();
+  // e.g. the Vercel sync wrote it, or the catalog was reset.
+  h.target.stores.get('chain_a')!.get('001')!.lastPriceHash = null;
+
+  h.portal.addFile(CHAIN_A.username, fullName(NO_A, '001', '20261114-030000'), gz(priceXml('001', 150, () => 7)));
+  const runId = h.engine.startRun({ type: 'full', trigger: 'manual', params: { chains: ['chain_a'] } });
+  await h.engine.idle();
+  assert.equal(h.repo.getRun(runId)!.status, 'succeeded');
+  assert.equal(h.target.changeWrites.length, 0, 'the attempt by difference was refused');
+  assert.equal(h.target.fullWrites.length, 2);
+  const store = h.target.stores.get('chain_a')!.get('001')!;
+  assert.equal(h.engine.mirror.load('chain_a', '001')!.hash, store.lastPriceHash);
+
+  // The next file is written by difference again.
+  h.portal.addFile(CHAIN_A.username, fullName(NO_A, '001', '20261115-030000'), gz(priceXml('001', 150, (i) => (i ? 7 : 8))));
+  await h.engine.startRun({ type: 'full', trigger: 'manual', params: { chains: ['chain_a'] } });
+  await h.engine.idle();
+  assert.equal(h.target.changeWrites.length, 1);
+  assert.equal(h.target.changeWrites[0].prices.length, 1);
+});
+
+test('a forced run writes in full even with a usable copy', async () => {
+  const h = harness();
+  publishChain(h, CHAIN_A, NO_A, ['001']);
+  await h.engine.startRun({ type: 'full', trigger: 'manual', params: { chains: ['chain_a'] } });
+  await h.engine.idle();
+  await h.engine.startRun({ type: 'full', trigger: 'manual', params: { chains: ['chain_a'], force: true } });
+  await h.engine.idle();
+  assert.equal(h.target.fullWrites.length, 2);
+  assert.equal(h.target.changeWrites.length, 0);
+});
+
+test('deltas are written by difference on top of the copy, or the slow way without one', async () => {
+  const h = harness();
+  publishChain(h, CHAIN_A, NO_A, ['001', '002']);
+  await h.engine.startRun({ type: 'full', trigger: 'manual', params: { chains: ['chain_a'] } });
+  await h.engine.idle();
+  // 002 has no copy (say the service's data was reset).
+  h.engine.mirror.drop('chain_a', '002');
+
+  // Items 0-4 listed again: 0 and 1 with new prices, 2-4 unchanged.
+  const prices = (i: number) => (i < 2 ? 70 + i : 5 + (i % 50));
+  h.portal.addFile(CHAIN_A.username, deltaName(NO_A, '001', '20261113-090000'), gz(priceXml('001', 5, prices)));
+  h.portal.addFile(CHAIN_A.username, deltaName(NO_A, '002', '20261113-090000'), gz(priceXml('002', 5, prices)));
+  const runId = h.engine.startRun({ type: 'deltas', trigger: 'manual', params: { chains: ['chain_a'] } });
+  await h.engine.idle();
+  assert.equal(h.repo.getRun(runId)!.status, 'succeeded');
+
+  const [w] = h.target.changeWrites;
+  assert.equal(w.storeCode, '001');
+  assert.equal(w.kind, 'delta');
+  assert.equal(w.prices.length, 2, 'only the two changed prices');
+  const s001 = h.target.stores.get('chain_a')!.get('001')!;
+  assert.equal(s001.prices.get('7290000000001'), 71);
+  assert.equal(s001.lastDeltaTs, '20261113090000');
+  assert.equal(h.engine.mirror.load('chain_a', '001')!.hash, s001.lastPriceHash);
+
+  assert.deepEqual(h.target.deltaWrites.map((d) => d.storeCode), ['002']);
+  assert.equal(h.target.stores.get('chain_a')!.get('002')!.lastPriceHash, null, 'state unknown until the next full file');
 });
 
 test('a chain with no PriceFull listed yet is not a failure while its last snapshot is recent', async () => {

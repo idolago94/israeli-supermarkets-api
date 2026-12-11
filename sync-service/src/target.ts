@@ -5,15 +5,16 @@ import {
   BranchWriteResult,
   DeltaBranchInput,
   FullBranchInput,
-  UnchangedBranchInput,
+  BranchChangesInput,
+  BranchChangesResult,
   ClosedStoresResult,
   deleteClosedStores,
   deleteOrphanProducts,
   ensureStoreRows,
   loadStoreRows,
-  recordUnchangedBranchFull,
   recomputeNamesAndKeywords,
   upsertChain,
+  writeBranchChanges,
   writeBranchDelta,
   writeBranchFull,
   writeStores,
@@ -30,7 +31,8 @@ export interface StoreState {
   lastPriceSize: string | null;
   lastPriceModified: string | null;
   lastDeltaTs: string | null;
-  /** Hash of the items the last full snapshot wrote; null if unknown. */
+  /** Hash of the branch's price state as the service last wrote it; null
+   *  when unknown (written another way since). */
   lastPriceHash: string | null;
 }
 
@@ -41,9 +43,9 @@ export interface Target {
   loadStoreStates(chainId: string): Promise<Map<string, StoreState>>;
   /** One branch's PriceFull: products first, then its prices in one transaction. */
   writeBranchFull(input: FullBranchInput): Promise<BranchWriteResult>;
-  /** A new PriceFull with the same content as last written: records its file
-   *  signature only. False if the stored content hash no longer matches. */
-  recordUnchangedBranchFull(input: UnchangedBranchInput): Promise<boolean>;
+  /** Only what changed since the service's last write of this branch. Not
+   *  applied (nothing written) if the stored state hash isn't input.baseHash. */
+  writeBranchChanges(input: BranchChangesInput): Promise<BranchChangesResult>;
   /** One branch's Price (delta) file: products first, then its prices in one transaction. */
   writeBranchDelta(input: DeltaBranchInput): Promise<BranchWriteResult>;
   recomputeNames(productIds: number[]): Promise<number>;
@@ -77,7 +79,7 @@ export function postgresTarget(connectionString: string): Target {
     loadStoreStates: (chainId) => loadStoreRows(sql, chainId),
     writeBranchFull: (input) => writeBranchFull(sql, { statementTimeoutMs, ...input }),
     writeBranchDelta: (input) => writeBranchDelta(sql, { statementTimeoutMs, ...input }),
-    recordUnchangedBranchFull: (input) => recordUnchangedBranchFull(sql, input),
+    writeBranchChanges: (input) => writeBranchChanges(sql, { statementTimeoutMs, ...input }),
     recomputeNames: (ids) => recomputeNamesAndKeywords(sql, ids),
     deleteClosedStores: (chainId, keepCodes) => deleteClosedStores(sql, chainId, keepCodes),
     deleteOrphanProducts: () => deleteOrphanProducts(sql),

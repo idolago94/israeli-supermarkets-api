@@ -11,9 +11,9 @@ import { dropStaleFiles, latestFilePerStore, planDeltaFiles, validDeltaCursors }
 import { ParsedItem, parsePriceItemsXml } from '../../lib/parse';
 import { parseStoresXml } from '../../lib/stores';
 import { Semaphore } from './semaphore';
-import { createHash } from 'crypto';
+import { BranchMirror, planDelta, planFull, rowsForItems, stateHash, withIds } from './branchMirror';
 import { SyncStage, stageOf, tagStage } from '../../lib/syncFailures';
-import type { BranchWriteResult } from '../../lib/v2Writer';
+import type { BranchChangesResult, BranchWriteResult } from '../../lib/v2Writer';
 import { CircuitBreaker } from './breaker';
 import type { ServiceConfig, StepName } from './config';
 import {
@@ -231,20 +231,6 @@ function raceAbort<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   });
 }
 
-/** A hash of a branch's parsed items, independent of their order in the file.
- *  Two PriceFull files with the same items, names and prices hash the same,
- *  whatever their file name or timestamp. */
-export function branchContentHash(items: ParsedItem[]): string {
-  const hash = createHash('sha256').update('items-v1\n');
-  const sorted = [...items].sort((a, b) => (a.code < b.code ? -1 : a.code > b.code ? 1 : 0));
-  for (const item of sorted) {
-    const keys = Object.keys(item).sort() as (keyof ParsedItem)[];
-    hash.update(JSON.stringify(keys.map((k) => [k, item[k] ?? null])));
-    hash.update('\n');
-  }
-  return hash.digest('hex');
-}
-
 /** When the newest full snapshot among a chain's branches was published
  *  (from its file name's timestamp, read as local time), or null. */
 export function newestFullAt(states: Map<string, StoreState>): number | null {
@@ -278,6 +264,8 @@ export class Engine {
    *  all chains, so writes never lock rows against each other. Downloads and
    *  parsing stay parallel. A step's timeout starts once it has the slot. */
   private readonly dbWrites: Semaphore;
+  /** What the service last wrote for each branch, to write only changes. */
+  readonly mirror: BranchMirror;
 
   constructor(deps: EngineDeps) {
     this.repo = deps.repo;
@@ -290,6 +278,7 @@ export class Engine {
     this.now = deps.now ?? Date.now;
     this.onRunFinished = deps.onRunFinished;
     this.dbWrites = new Semaphore(deps.config.dbWriters);
+    this.mirror = new BranchMirror(deps.repo.db);
   }
 
   /** Runs a catalog write once the writer slot is free. The task shows
@@ -819,6 +808,7 @@ export class Engine {
       const result = await this.dbWrites.run(() => this.target.deleteClosedStores(ctx.chain.id, keep), ctx.signal);
       if (result.refused) ctx.log.warn(`closed branches not deleted: ${result.refused}`);
       else if (result.deleted.length) {
+        for (const code of result.deleted) this.mirror.drop(ctx.chain.id, code);
         ctx.log.info(`deleted ${result.deleted.length} closed branches and their prices`, { stores: result.deleted });
       }
     } catch (err) {
@@ -1095,46 +1085,70 @@ export class Engine {
       return { status: 'succeeded', itemCount: items.length, metrics };
     }
 
-    // Same items and prices as the last write (a file republished under a new
-    // name)? Then only record the new file: no price is re-checked or written.
-    const contentHash = branchContentHash(items);
-    const stored = (await ctx.states()).get(task.store_code);
-    if (stored?.lastPriceHash === contentHash && !task.force && !task.recovered && !task.replay_of) {
-      const recorded = await this.writeDb(scope, () => this.step(
+    const chainId = ctx.chain.id;
+    const storeCode = task.store_code;
+
+    // Write only what changed since the last write, diffed against the
+    // service's own copy of it. Forced, recovered and replayed tasks always
+    // write in full, which also rebuilds the copy.
+    const base = task.force || task.recovered || task.replay_of ? undefined : this.mirror.load(chainId, storeCode);
+    if (base) {
+      const plan = planFull(base, items);
+      const changes = await this.writeDb(scope, () => this.step(
         scope,
         'write-db',
-        () => this.target.recordUnchangedBranchFull({
-          chainId: ctx.chain.id,
-          storeCode: task.store_code,
-          file,
-          size: meta.size,
-          modified: meta.modified,
-          contentHash,
-        }),
-        (ok) => ({ unchangedContent: ok }),
+        async (signal) => {
+          const r = await this.target.writeBranchChanges({
+            chainId,
+            storeCode,
+            kind: 'full',
+            file,
+            size: meta.size,
+            modified: meta.modified,
+            baseHash: base.hash,
+            newHash: plan.hash,
+            products: plan.products,
+            prices: plan.prices,
+            knownIds: plan.knownIds,
+            deleteProductIds: [...plan.deleted.values()],
+            signal,
+          });
+          if (r.applied) {
+            this.repo.addTouchedProducts(ctx.job.id, r.productIds);
+            this.mirror.apply(chainId, storeCode, plan.hash, withIds(plan.upserts, r.barcodeToId), plan.deleted.keys(), this.now());
+          }
+          return { ...r, priceChanges: plan.priceChanges };
+        },
+        changesMetrics,
         file,
       ));
-      if (recorded) {
+      if (changes.applied) {
+        addWrite(metrics, changes);
         await this.step(scope, 'finalize', async () => metrics, (m) => ({ ...m }), file);
-        return {
-          status: 'skipped',
-          skipReason: 'unchanged content (same items and prices)',
-          itemCount: items.length,
-          headSize: meta.size,
-          headModified: meta.modified,
-          metrics,
-        };
+        if (plan.empty) {
+          return {
+            status: 'skipped',
+            skipReason: 'unchanged content (same items and prices)',
+            itemCount: items.length,
+            headSize: meta.size,
+            headModified: meta.modified,
+            metrics,
+          };
+        }
+        return { status: 'succeeded', itemCount: items.length, headSize: meta.size, headModified: meta.modified, metrics };
       }
-      // The stored hash changed under us: fall through to a full write.
+      scope.log.info('branch changed since the last write recorded here: writing it in full');
     }
 
+    const next = rowsForItems(items);
+    const contentHash = stateHash(next);
     const result = await this.writeDb(scope, () => this.step(
       scope,
       'write-db',
       async (signal) => {
         const r = await this.target.writeBranchFull({
-          chainId: ctx.chain.id,
-          storeCode: task.store_code,
+          chainId,
+          storeCode,
           file,
           size: meta.size,
           modified: meta.modified,
@@ -1147,6 +1161,7 @@ export class Engine {
         // Recorded right after the commit: a crash before finalize still
         // gets these names recomputed.
         this.repo.addTouchedProducts(ctx.job.id, r.productIds);
+        this.mirror.replace(chainId, storeCode, contentHash, withIds(next, r.barcodeToId), this.now());
         return r;
       },
       writeMetrics,
@@ -1181,14 +1196,37 @@ export class Engine {
         scope,
         'write-db',
         async (signal) => {
-          const r = await this.target.writeBranchDelta({
-            chainId: ctx.chain.id,
-            storeCode: task.store_code,
-            file,
-            items,
-            force: !!task.replay_of,
-            signal,
-          });
+          const chainId = ctx.chain.id;
+          const storeCode = task.store_code;
+          const base = this.mirror.load(chainId, storeCode);
+          if (base) {
+            const plan = planDelta(base, items);
+            const r = await this.target.writeBranchChanges({
+              chainId,
+              storeCode,
+              kind: 'delta',
+              file,
+              force: !!task.replay_of,
+              baseHash: base.hash,
+              newHash: plan.hash,
+              products: plan.products,
+              prices: plan.prices,
+              knownIds: plan.knownIds,
+              deleteProductIds: [],
+              signal,
+            });
+            if (r.applied) {
+              if (!r.alreadyApplied) {
+                this.repo.addTouchedProducts(ctx.job.id, r.productIds);
+                this.mirror.apply(chainId, storeCode, plan.hash, withIds(plan.upserts, r.barcodeToId), [], this.now());
+              }
+              return { ...r, priceChanges: r.alreadyApplied ? 0 : plan.priceChanges };
+            }
+          }
+          // No usable copy of the branch: apply the file the slow way. The
+          // branch's state is then unknown until its next full file.
+          const r = await this.target.writeBranchDelta({ chainId, storeCode, file, items, force: !!task.replay_of, signal });
+          if (!r.alreadyApplied) this.mirror.drop(chainId, storeCode);
           this.repo.addTouchedProducts(ctx.job.id, r.productIds);
           return r;
         },
@@ -1299,6 +1337,10 @@ function writeMetrics(r: BranchWriteResult): Record<string, unknown> {
     products: r.productIds.length,
     ...(r.alreadyApplied ? { alreadyApplied: true } : {}),
   };
+}
+
+function changesMetrics(r: BranchChangesResult): Record<string, unknown> {
+  return r.applied ? { ...writeMetrics(r), changesOnly: true } : { changesOnly: false, applied: false };
 }
 
 function addWrite(m: TaskMetrics, r: BranchWriteResult): void {

@@ -55,10 +55,21 @@ and logs.
   branches run at once (default 3).
 - **Unchanged branches cost almost nothing.** A branch whose PriceFull has the
   same signature (HEAD size and date) as last time is skipped before
-  downloading. Chains also republish identical files under new names, so after
-  parsing, the branch's items are hashed and compared with
-  `stores.last_price_hash`. If they match, only the new file name is recorded,
-  and no price is re-checked or rewritten.
+  downloading.
+- **Only changes are written.** The service keeps its own copy of what it
+  last wrote for each branch (`branch_mirror_*` tables in the local SQLite,
+  `src/branchMirror.ts`). A new file, full or delta, is diffed against that
+  copy in memory, and only new, changed and removed rows are sent. A typical
+  night changes a few dozen prices per branch out of thousands. A file
+  identical to the last one records only its new name.
+- **The copy is checked before it's trusted.** Each write stores a hash of the
+  branch's resulting state both in the copy and in `stores.last_price_hash`. A
+  write by difference is applied only if the two match, checked under the
+  branch's row lock. If the branch changed any other way (a reset,
+  a delta applied without a copy), the hashes differ and the next full file
+  is written in full, which rebuilds the copy. Forced and replayed runs
+  always write in full. After a fresh install, the first full run writes every
+  branch in full.
 - **One writer.** Downloads and parsing run in parallel, but every catalog
   write (branch writes, name recomputes, closed-branch deletion) goes through
   a single writer, in arrival order (`SYNC_DB_WRITERS`, default 1). Two writes

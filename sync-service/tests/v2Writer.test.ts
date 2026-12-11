@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import postgres from 'postgres';
 import { postgresTarget, Target } from '../src/target';
-import { deleteClosedStores, deleteOrphanProducts, recordUnchangedBranchFull, writeBranchFull } from '../../lib/v2Writer';
+import { deleteClosedStores, deleteOrphanProducts, writeBranchFull } from '../../lib/v2Writer';
 
 // Exercises lib/v2Writer.ts against a real Postgres with the catalog v2
 // migrations applied (supabase/migrations/*.sql). Skipped unless
@@ -302,22 +302,81 @@ test('recomputeNames does not deadlock with a branch price write referencing the
   assert.equal(r.status, 'fulfilled', r.status === 'rejected' ? String(r.reason) : '');
 });
 
-test('recordUnchangedBranchFull records the new file only while the stored hash matches', opts, async () => {
-  await target.writeBranchFull({
+test('writeBranchChanges applies a difference only on top of the expected state', opts, async () => {
+  const full = await target.writeBranchFull({
     chainId: chain.id, storeCode: '260', file: 'PriceFull1-001-260-20261113-030000.gz', size: '1', modified: 'm',
-    items: [item('9400001', 5)], contentHash: 'h1',
+    items: [item('9400001', 5), item('9400002', 6), item('9400003', 7)], contentHash: 'h1',
   });
+  const ids = full.barcodeToId!;
+  assert.equal(ids.size, 3);
   const state = async () => (await target.loadStoreStates(chain.id)).get('260')!;
-  assert.equal((await state()).lastPriceHash, 'h1');
+  const prices = async () =>
+    Object.fromEntries(
+      (await sql<{ barcode: string; price: string }[]>`
+        select p.barcode, pr.price from prices pr join products p on p.id = pr.product_id
+        join stores s on s.id = pr.store_id where s.chain_id = ${chain.id} and s.store_code = '260'
+      `).map((r) => [r.barcode, Number(r.price)]),
+    );
 
-  const next = { chainId: chain.id, storeCode: '260', file: 'PriceFull1-001-260-20261114-030000.gz', size: '2', modified: 'm2' };
-  assert.equal(await recordUnchangedBranchFull(sql, { ...next, contentHash: 'other' }), false, 'hash mismatch: nothing recorded');
+  const change = {
+    chainId: chain.id, storeCode: '260', kind: 'full' as const,
+    file: 'PriceFull1-001-260-20261114-030000.gz', size: '2', modified: 'm2',
+    newHash: 'h2',
+    products: [item('9400004', 9)],
+    prices: [item('9400002', 6.5), item('9400004', 9)],
+    knownIds: ids,
+    deleteProductIds: [ids.get('9400003')!],
+  };
+  const refused = await target.writeBranchChanges({ ...change, baseHash: 'other' });
+  assert.equal(refused.applied, false, 'stored hash is h1: nothing written');
   assert.equal((await state()).lastPriceFile, 'PriceFull1-001-260-20261113-030000.gz');
+  assert.deepEqual(await prices(), { '9400001': 5, '9400002': 6, '9400003': 7 });
 
-  assert.equal(await recordUnchangedBranchFull(sql, { ...next, contentHash: 'h1' }), true);
+  const r = await target.writeBranchChanges({ ...change, baseHash: 'h1' });
+  assert.equal(r.applied, true);
+  assert.equal(r.rowsWritten, 2);
+  assert.equal(r.rowsDeleted, 1);
+  assert.ok(r.barcodeToId!.get('9400004'));
+  assert.deepEqual(await prices(), { '9400001': 5, '9400002': 6.5, '9400004': 9 });
   const s = await state();
-  assert.equal(s.lastPriceFile, next.file);
+  assert.equal(s.lastPriceFile, change.file);
   assert.equal(s.lastPriceSize, '2');
   assert.equal(s.lastDeltaTs, '20261114030000');
-  assert.equal(s.lastPriceHash, 'h1');
+  assert.equal(s.lastPriceHash, 'h2');
+
+  // A delta by difference moves the cursor and the hash.
+  const d = await target.writeBranchChanges({
+    chainId: chain.id, storeCode: '260', kind: 'delta', file: 'Price1-001-260-20261114-090000.gz',
+    baseHash: 'h2', newHash: 'h3', products: [], prices: [item('9400001', 4)], knownIds: r.barcodeToId!, deleteProductIds: [],
+  });
+  assert.equal(d.applied, true);
+  assert.equal((await prices())['9400001'], 4);
+  assert.equal((await state()).lastDeltaTs, '20261114090000');
+  assert.equal((await state()).lastPriceHash, 'h3');
+  const again = await target.writeBranchChanges({
+    chainId: chain.id, storeCode: '260', kind: 'delta', file: 'Price1-001-260-20261114-090000.gz',
+    baseHash: 'h3', newHash: 'h4', products: [], prices: [item('9400001', 1)], knownIds: r.barcodeToId!, deleteProductIds: [],
+  });
+  assert.equal(again.alreadyApplied, true);
+  assert.equal((await prices())['9400001'], 4);
+
+  // A delta written the old way leaves the state unknown.
+  await target.writeBranchDelta({ chainId: chain.id, storeCode: '260', file: 'Price1-001-260-20261114-100000.gz', items: [item('9400001', 3)] });
+  assert.equal((await state()).lastPriceHash, null);
+});
+
+test('writeBranchChanges with a product id that no longer exists is not applied', opts, async () => {
+  const full = await target.writeBranchFull({
+    chainId: chain.id, storeCode: '261', file: 'PriceFull1-001-261-20261113-030000.gz', size: '1', modified: 'm',
+    items: [item('9410001', 5)], contentHash: 'k1',
+  });
+  const r = await target.writeBranchChanges({
+    chainId: chain.id, storeCode: '261', kind: 'full', file: 'PriceFull1-001-261-20261114-030000.gz', size: '2', modified: 'm2',
+    baseHash: 'k1', newHash: 'k2', products: [],
+    prices: [item('9419999', 3)],
+    knownIds: new Map([...full.barcodeToId!, ['9419999', 2_000_000_000]]),
+    deleteProductIds: [],
+  });
+  assert.equal(r.applied, false);
+  assert.equal((await target.loadStoreStates(chain.id)).get('261')!.lastPriceHash, 'k1');
 });
