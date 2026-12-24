@@ -73,7 +73,7 @@ async function main(): Promise<void> {
     onRunFinished: notifier,
   });
   const scheduler = new Scheduler(engine, repo, config.timezone, log);
-  const server = createDashboardServer({ engine, repo, scheduler, raw, config, log });
+  const server = createDashboardServer({ engine, repo, target, scheduler, raw, config, log });
 
   const startedAt = Date.now();
   const beat = () => writeHeartbeat(repo, { pid: process.pid, at: Date.now(), startedAt });

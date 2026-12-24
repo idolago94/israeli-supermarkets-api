@@ -19,7 +19,7 @@ async function main() {
   h.config.publicUrl = 'http://localhost:4199';
   const numbers = ['7290103152017', '7290058140886', '7290803800003', '7290873255550'];
   const files = chains.map((c, i) =>
-    publishChain(h, c, numbers[i], Array.from({ length: 6 + i * 8 }, (_, k) => String(k + 1).padStart(3, '0')), 400),
+    publishChain(h, c, numbers[i], Array.from({ length: 6 + i * 8 }, (_, k) => String(k + 1).padStart(3, '0')), [700, 1100, 850, 400][i]),
   );
   // A couple of broken branch files, and a portal that times out once.
   h.portal.addFile(chains[1].username, files[1]['004'], Buffer.from('<html>Service unavailable</html>'));
@@ -46,7 +46,7 @@ async function main() {
 
   const log = new Logger(h.repo, {}, { stdoutLevel: 'warn' });
   const scheduler = new Scheduler(engine, h.repo, h.config.timezone, log);
-  const server = createDashboardServer({ engine, repo: h.repo, scheduler, raw: h.raw, config: h.config, log });
+  const server = createDashboardServer({ engine, repo: h.repo, target: h.target, scheduler, raw: h.raw, config: h.config, log });
   server.listen(4199, '127.0.0.1', () => console.log('demo dashboard: http://localhost:4199'));
 }
 

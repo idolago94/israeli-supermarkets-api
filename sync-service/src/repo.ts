@@ -155,7 +155,7 @@ export interface ScheduleRow {
 }
 
 export interface ChangeEvent {
-  kind: 'run' | 'chain' | 'task' | 'step' | 'log' | 'schedule';
+  kind: 'run' | 'chain' | 'task' | 'step' | 'log' | 'schedule' | 'catalog';
   runId?: number;
   chainJobId?: number;
   taskId?: number;

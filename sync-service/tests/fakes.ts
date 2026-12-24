@@ -2,7 +2,9 @@ import { mkdtempSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { gzipSync } from 'zlib';
+import { CHAINS } from '../../lib/chains';
 import { CerberusHttpError, CerberusSessionExpiredError, ChainConfig, fileTimestamp } from '../../lib/cerberus';
+import type { CatalogStats } from '../../lib/catalogStats';
 import type { ParsedStore } from '../../lib/stores';
 import type { BranchWriteResult, DeltaBranchInput, FullBranchInput, BranchChangesInput, BranchChangesResult } from '../../lib/v2Writer';
 import { loadConfig, ServiceConfig } from '../src/config';
@@ -294,6 +296,39 @@ export class FakeTarget implements Target {
   async deleteOrphanProducts(): Promise<number> {
     this.orphanCleanups++;
     return 0;
+  }
+  statsCalls = 0;
+  async catalogStats(): Promise<CatalogStats> {
+    this.statsCalls++;
+    const sellers = new Map<string, Set<string>>();
+    for (const [chainId, stores] of this.stores) {
+      for (const s of stores.values()) {
+        for (const code of s.prices.keys()) sellers.set(code, (sellers.get(code) ?? new Set()).add(chainId));
+      }
+    }
+    const chains = [...this.stores].map(([id, m]) => {
+      const stores = [...m.values()];
+      const products = [...sellers.values()].filter((c) => c.has(id));
+      return {
+        id,
+        name: CHAINS.find((c) => c.id === id)?.nameHe ?? id,
+        branches: stores.length,
+        pricedBranches: stores.filter((s) => s.prices.size).length,
+        products: products.length,
+        onlyHere: products.filter((c) => c.size === 1).length,
+        prices: stores.reduce((n, s) => n + s.prices.size, 0),
+        newestFile: stores.map((s) => s.lastDeltaTs ?? '').sort().pop() || null,
+      };
+    });
+    const total = (key: 'branches' | 'pricedBranches' | 'prices') => chains.reduce((n, c) => n + c[key], 0);
+    return {
+      chains: chains.sort((a, b) => b.products - a.products),
+      branches: total('branches'),
+      pricedBranches: total('pricedBranches'),
+      products: sellers.size,
+      prices: total('prices'),
+      spread: chains.map((_, i) => [...sellers.values()].filter((c) => c.size === i + 1).length),
+    };
   }
   async close(): Promise<void> {}
 }

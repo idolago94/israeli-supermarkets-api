@@ -1,5 +1,6 @@
 import postgres from 'postgres';
 import type { ChainConfig } from '../../lib/cerberus';
+import { CatalogStats, loadCatalogStats } from '../../lib/catalogStats';
 import type { ParsedStore } from '../../lib/stores';
 import {
   BranchWriteResult,
@@ -53,6 +54,8 @@ export interface Target {
   deleteClosedStores(chainId: string, keepCodes: string[]): Promise<ClosedStoresResult>;
   /** Deletes products no store sells any more. Returns how many. */
   deleteOrphanProducts(): Promise<number>;
+  /** Totals over the whole catalog. Reads every price row. */
+  catalogStats(): Promise<CatalogStats>;
   close(): Promise<void>;
 }
 
@@ -83,6 +86,7 @@ export function postgresTarget(connectionString: string): Target {
     recomputeNames: (ids) => recomputeNamesAndKeywords(sql, ids),
     deleteClosedStores: (chainId, keepCodes) => deleteClosedStores(sql, chainId, keepCodes),
     deleteOrphanProducts: () => deleteOrphanProducts(sql),
+    catalogStats: () => loadCatalogStats(sql, statementTimeoutMs),
     close: () => sql.end({ timeout: 5 }),
   };
 }

@@ -12,7 +12,7 @@ async function withServer(fn: (base: string, h: ReturnType<typeof harness>) => P
   publishChain(h, CHAIN_A, NO_A, ['001', '002']);
   const log = new Logger(h.repo, {}, { stdoutLevel: 'silent' });
   const scheduler = new Scheduler(h.engine, h.repo, h.config.timezone, log);
-  const server = createDashboardServer({ engine: h.engine, repo: h.repo, scheduler, raw: h.raw, config: h.config, log });
+  const server = createDashboardServer({ engine: h.engine, repo: h.repo, target: h.target, scheduler, raw: h.raw, config: h.config, log });
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   try {
@@ -96,6 +96,39 @@ test('API: validates input', async () => {
     });
     assert.equal(((await pause.json()) as any).paused, 1);
     assert.equal((await fetch(`${base}/../package.json`)).status, 404);
+  });
+});
+
+test('API: catalog totals are counted once per run, and survive a failed recount', async () => {
+  await withServer(async (base, h) => {
+    const get = async () => (await (await fetch(`${base}/api/catalog`)).json()) as any;
+    const run = async (type: string) => {
+      await post(`${base}/api/runs`, { type });
+      await h.engine.idle();
+    };
+    const empty = await get();
+    assert.equal(empty.stats.products, 0);
+    assert.equal(empty.last_sync, null);
+
+    await run('full');
+    await get(); // returns the old totals and starts a recount
+    const full = await get();
+    assert.equal(full.stats.branches, 2);
+    assert.equal(full.stats.products, 150);
+    assert.equal(full.stats.prices, 300);
+    assert.equal(full.price_changes_24h, 300);
+    assert.equal(full.last_sync.type, 'full');
+    await get();
+    assert.equal(h.target.statsCalls, 2, 'cached until the next run');
+
+    await run('stores');
+    h.target.catalogStats = async () => {
+      throw new Error('database is down');
+    };
+    await get();
+    const stale = await get();
+    assert.equal(stale.stats.products, 150);
+    assert.equal(stale.error, 'database is down');
   });
 });
 

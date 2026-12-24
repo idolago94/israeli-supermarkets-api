@@ -221,6 +221,17 @@ details.filter-box > summary { display: none; }
 .heat-cells { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(6px, 18px); gap: 2px; justify-content: start; }
 .heat-cells i { height: 18px; border-radius: 2px; background: var(--queued); }
 
+/* ─── Catalog ─────────────────────────────────────────────────────────────── */
+.stats { display: grid; grid-template-columns: repeat(5, 1fr); gap: 20px; margin: 0; }
+.stat dt { font-size: 0.9rem; color: var(--ink-soft); }
+.stat dd { margin: 2px 0; font-size: 1.7rem; font-weight: 650; line-height: 1.2; letter-spacing: -0.01em; }
+.stat p { margin: 0; }
+.bars { display: grid; gap: 12px; }
+.bar-row { display: grid; grid-template-columns: 90px 1fr 120px; gap: 12px; align-items: center; font-size: 0.9rem; }
+.bar-row .num { text-align: right; }
+.bar-track { height: 14px; }
+.bar-track > span { display: block; height: 100%; min-width: 2px; border-radius: 0 4px 4px 0; background: var(--run); }
+
 .empty { padding: 28px 0; text-align: center; color: var(--ink-soft); }
 #toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--ink); color: var(--panel); padding: 10px 16px; border-radius: var(--radius-m); font-size: 0.9rem; opacity: 0; pointer-events: none; max-width: calc(100vw - 32px); }
 #toast.show { opacity: 1; }
@@ -235,6 +246,7 @@ details.filter-box > summary { display: none; }
 
 @media (max-width: 900px) {
   .split, .split.two { grid-template-columns: 1fr; }
+  .stats { grid-template-columns: repeat(3, 1fr); }
 }
 
 /* ─── Phones ──────────────────────────────────────────────────────────────── */
@@ -278,6 +290,14 @@ details.filter-box > summary { display: none; }
   .hide-sm { display: none; }
   .show-sm { display: inline; }
   td, th { padding: 7px 6px; }
+
+  /* Catalog: products across the top, the other totals two by two. */
+  .stats { grid-template-columns: 1fr 1fr; gap: 16px 12px; }
+  .stat:first-child { grid-column: 1 / -1; }
+  .stat:first-child dd { font-size: 2.2rem; }
+  .stat dd { font-size: 1.4rem; }
+  .bar-row { grid-template-columns: 1fr auto; gap: 4px 10px; }
+  .bar-row .bar-track { grid-column: 1 / -1; grid-row: 2; height: 10px; }
 
   /* Runs: two lines per run — id, type, status / start time, duration. */
   table.runs thead { display: none; }
