@@ -146,9 +146,90 @@ async function act(btn, fn, okMsg) {
   }
 }
 
-// ─── Home ───────────────────────────────────────────────────────────────────
+// ─── Catalog (main screen) ──────────────────────────────────────────────────
 
-async function renderHome() {
+/** "20261224180500" (a price file's timestamp, Israel time) as "24 Dec, 18:05". */
+function fmtFileTs(ts) {
+  const m = /^(\d{4})(\d\d)(\d\d)(\d\d)(\d\d)/.exec(ts || '');
+  if (!m) return '—';
+  const date = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
+  return `${date.toLocaleDateString('en-GB', { timeZone: 'UTC', day: 'numeric', month: 'short' })}, ${m[4]}:${m[5]}`;
+}
+
+/** Labeled horizontal bars. rows: { label (HTML), value, note } */
+function barList(rows) {
+  const max = Math.max(...rows.map((r) => r.value), 1);
+  return `<div class="bars">${rows.map((r) => `
+    <div class="bar-row">
+      <div>${r.label}</div>
+      <div class="bar-track"><span style="width:${(r.value / max) * 100}%"></span></div>
+      <div class="num"><b>${n(r.value)}</b> <span class="muted small">${esc(r.note)}</span></div>
+    </div>`).join('')}</div>`;
+}
+
+const share = (part, total) => {
+  if (!part || !total) return '0%';
+  const p = (part / total) * 100;
+  return p < 1 ? '<1%' : `${Math.round(p)}%`;
+};
+
+async function renderCatalog() {
+  const token = renderToken;
+  // The first count after a restart takes a few seconds.
+  if (!app.querySelector('.stats')) app.innerHTML = '<p class="empty">Counting the catalog…</p>';
+  const d = await api('/catalog');
+  if (token !== renderToken) return; // moved to another page meanwhile
+  renderHealth(d.health);
+  const s = d.stats;
+  const last = d.last_sync;
+  const tile = (label, value, note) => `<div class="stat"><dt>${label}</dt><dd>${n(value)}</dd><p class="muted small">${note}</p></div>`;
+  const without = s.branches - s.pricedBranches;
+
+  app.innerHTML = `
+    <div class="page-head">
+      <div><h1>Catalog</h1>
+        <div class="facts">
+          ${last ? `<span>Last sync <b>${fmtTime(last.finished_at)}</b> <a href="#/runs/${last.id}">run #${last.id}</a></span>` : '<span>No sync has finished yet</span>'}
+          <span>${d.refreshing ? 'Counting again…' : `Counted <b>${fmtTime(d.at)}</b>`}</span>
+        </div>
+        ${d.error ? `<p class="lvl-warn small" style="margin:6px 0 0">Couldn't count again, so these numbers may be out of date: ${esc(d.error)}</p>` : ''}
+      </div>
+    </div>
+    <div class="stack">
+      <dl class="panel stats">
+        ${tile('Products', s.products, 'different barcodes with a price')}
+        ${tile('Chains', s.chains.length, 'supermarket chains')}
+        ${tile('Branches', s.branches, without ? `${n(without)} without prices` : 'all with prices')}
+        ${tile('Prices', s.prices, 'one per product per branch')}
+        ${tile('Price changes', d.price_changes_24h, 'in the last 24 hours')}
+      </dl>
+      ${s.chains.length ? `
+      <section class="panel"><h2>By chain</h2>
+        <div class="table-wrap"><table class="by-chain">
+          <thead><tr><th>Chain</th><th class="num">Branches</th><th class="num">Products</th><th class="num">Only here</th><th class="num hide-sm">Prices</th><th class="num hide-sm">Newest price file</th></tr></thead>
+          <tbody>${s.chains.map((c) => `<tr>
+            <td><b>${esc(c.name)}</b><div class="muted small"><span class="show-sm nowrap">${fmtFileTs(c.newestFile)}</span></div></td>
+            <td class="num">${n(c.branches)}</td>
+            <td class="num">${n(c.products)}</td>
+            <td class="num">${n(c.onlyHere)}</td>
+            <td class="num hide-sm">${n(c.prices)}</td>
+            <td class="num nowrap hide-sm">${fmtFileTs(c.newestFile)}</td></tr>`).join('')}</tbody>
+        </table></div>
+        <p class="muted small" style="margin:10px 0 0">“Only here” counts products that no other chain sells.</p>
+      </section>
+      <section class="panel"><h2>How many chains sell each product</h2>
+        ${barList(s.spread.map((v, i) => ({
+          label: i === 0 ? '1 chain' : i + 1 === s.chains.length ? `All ${i + 1} chains` : `${i + 1} chains`,
+          value: v,
+          note: share(v, s.products),
+        })))}
+      </section>` : '<section class="panel"><p class="empty">The catalog is empty. <a href="#/runs">Start a full run</a> to fill it.</p></section>'}
+    </div>`;
+}
+
+// ─── Runs ───────────────────────────────────────────────────────────────────
+
+async function renderRunsHome() {
   const o = await api('/overview');
   tz = o.timezone;
   chains = o.chains;
@@ -188,7 +269,7 @@ async function renderHome() {
       <div class="stack">
         ${now}
         <section class="panel"><h2>Recent runs</h2>${runsTable(o.recent)}
-          <p class="small" style="margin:12px 0 0"><a href="#/runs">All runs</a></p></section>
+          <p class="small" style="margin:12px 0 0"><a href="#/runs/all">All runs</a></p></section>
       </div>
       <aside class="stack">
         <section class="panel">
@@ -246,7 +327,7 @@ async function renderRuns(q) {
   const st = q.get('status') || '';
   const runs = await api(`/runs?limit=200${type ? `&type=${type}` : ''}${st ? `&status=${st}` : ''}`);
   app.innerHTML = `
-    <div class="page-head"><h1>All runs</h1>
+    <div class="page-head"><div><div class="crumbs"><a href="#/runs">Runs</a></div><h1>All runs</h1></div>
       <form class="row" id="f">
         <select name="type"><option value="">Every type</option>${['full', 'deltas', 'stores'].map((t) => `<option value="${t}" ${t === type ? 'selected' : ''}>${TYPE_LABEL[t]}</option>`).join('')}</select>
         <select name="status"><option value="">Every status</option>${['running', 'succeeded', 'partial', 'failed', 'cancelled', 'skipped'].map((s) => `<option value="${s}" ${s === st ? 'selected' : ''}>${STATUS_LABEL[s]}</option>`).join('')}</select>
@@ -255,7 +336,7 @@ async function renderRuns(q) {
   bindRowLinks(app);
   document.getElementById('f').onchange = (e) => {
     const f = new FormData(e.currentTarget);
-    location.hash = `#/runs?type=${f.get('type')}&status=${f.get('status')}`;
+    location.hash = `#/runs/all?type=${f.get('type')}&status=${f.get('status')}`;
   };
 }
 
@@ -280,7 +361,7 @@ async function renderRun(id) {
   app.innerHTML = `
     <div class="page-head">
       <div>
-        <div class="crumbs"><a href="#/">Runs</a></div>
+        <div class="crumbs"><a href="#/runs">Runs</a></div>
         <h1>${esc(TYPE_LABEL[r.type])} run #${r.id}</h1>
         <div class="facts">
           <span>${status(r.status)}</span>
@@ -404,7 +485,7 @@ async function renderTask(id) {
   app.innerHTML = `
     <div class="page-head">
       <div>
-        <div class="crumbs"><a href="#/">Runs</a> / <a href="#/runs/${d.run.id}">${esc(TYPE_LABEL[d.run.type])} run #${d.run.id}</a> / ${chainName(t.chain_id)}</div>
+        <div class="crumbs"><a href="#/runs">Runs</a> / <a href="#/runs/${d.run.id}">${esc(TYPE_LABEL[d.run.type])} run #${d.run.id}</a> / ${chainName(t.chain_id)}</div>
         <h1>Branch ${esc(t.store_code)}</h1>
         <div class="facts">
           <span>${status(t.status)}</span>
@@ -601,18 +682,18 @@ function parseHash() {
 async function route() {
   const { parts, q } = parseHash();
   const [section, id] = parts;
-  const nav = section === 'logs' || section === 'trends' || section === 'schedules' ? section : 'home';
+  const nav = section === 'logs' || section === 'trends' || section === 'schedules' ? section : section ? 'runs' : 'catalog';
   document.querySelectorAll('[data-nav]').forEach((a) => a.classList.toggle('active', a.dataset.nav === nav));
 
   const views = {
-    undefined: () => renderHome(),
-    runs: () => (id ? renderRun(id) : renderRuns(q)),
+    undefined: () => renderCatalog(),
+    runs: () => (id === 'all' || q.has('type') ? renderRuns(q) : id ? renderRun(id) : renderRunsHome()),
     tasks: () => renderTask(id),
     logs: () => renderLogs(q),
     trends: () => renderTrends(q),
     schedules: () => renderSchedules(),
   };
-  currentRender = views[section] || (() => { app.innerHTML = '<p class="empty">Page not found. <a href="#/">Back to runs</a></p>'; });
+  currentRender = views[section] || (() => { app.innerHTML = '<p class="empty">Page not found. <a href="#/">Back to the catalog</a></p>'; });
   // Live refreshes only for the views that show moving state.
   currentRender.live = ['undefined', 'runs', 'tasks'].includes(String(section));
   await refresh(true);

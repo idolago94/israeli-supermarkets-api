@@ -153,6 +153,11 @@ instance using the same data directory refuses to start.
 
 ## Dashboard
 
+- **Catalog** (the main screen): how many products, chains, branches and prices
+  the catalog holds, price changes in the last 24 hours, the same totals per
+  chain, and how many chains sell each product. Counting reads the whole
+  `prices` table, so it happens at most once per finished run, when someone
+  opens the screen.
 - **Runs:** the run in progress with progress per chain, the next scheduled
   run, recent runs, and a form to start one (type, chains, reprocess
   unchanged).

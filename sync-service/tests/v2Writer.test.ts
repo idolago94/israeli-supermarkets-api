@@ -380,3 +380,31 @@ test('writeBranchChanges with a product id that no longer exists is not applied'
   assert.equal(r.applied, false);
   assert.equal((await target.loadStoreStates(chain.id)).get('261')!.lastPriceHash, 'k1');
 });
+
+test('loadCatalogStats counts products per chain and across chains', opts, async () => {
+  await sql`truncate prices, products, stores, chains restart identity cascade`;
+  const write = (chainId: string, storeCode: string, codes: string[], ts: string) =>
+    target.writeBranchFull({
+      chainId, storeCode, file: `PriceFull1-001-${storeCode}-${ts}.gz`, size: '1', modified: 'm', items: codes.map((c) => item(c, 5)),
+    });
+  assert.deepEqual(await target.catalogStats(), { chains: [], branches: 0, pricedBranches: 0, products: 0, prices: 0, spread: [] });
+
+  await target.upsertChain({ id: 'a', nameHe: 'רשת א', username: 'a' });
+  await target.upsertChain({ id: 'b', nameHe: 'רשת ב', username: 'b' });
+  await write('a', '001', ['1000001', '1000002'], '20261113-030000');
+  await write('a', '002', ['1000001', '1000003'], '20261114-030000');
+  await write('b', '001', ['1000001'], '20261112-030000');
+  await target.ensureStores('b', ['002']); // listed, no prices yet
+
+  assert.deepEqual(await target.catalogStats(), {
+    chains: [
+      { id: 'a', name: 'רשת א', branches: 2, pricedBranches: 2, products: 3, onlyHere: 2, prices: 4, newestFile: '20261114030000' },
+      { id: 'b', name: 'רשת ב', branches: 2, pricedBranches: 1, products: 1, onlyHere: 0, prices: 1, newestFile: '20261112030000' },
+    ],
+    branches: 4,
+    pricedBranches: 3,
+    products: 3,
+    prices: 5,
+    spread: [2, 1],
+  });
+});

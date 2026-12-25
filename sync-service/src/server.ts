@@ -1,6 +1,7 @@
 import { createReadStream, existsSync, readFileSync, statSync } from 'fs';
 import { IncomingMessage, Server, ServerResponse, createServer } from 'http';
 import { extname, join, normalize, resolve } from 'path';
+import { CatalogStatsCache } from './catalogStats';
 import { SERVICE_ROOT, ServiceConfig } from './config';
 import { BadRequestError, Engine, RunBusyError } from './engine';
 import { errorMessage } from './errors';
@@ -9,6 +10,7 @@ import { healthWarnings, readHeartbeat } from './maintenance';
 import type { RawStore } from './rawStore';
 import { ChangeEvent, LogLevel, RUN_TYPES, Repo, RunRow, RunType, TaskRow, parseJson } from './repo';
 import { Scheduler, validateCron } from './scheduler';
+import type { Target } from './target';
 
 // ─── Dashboard server ──────────────────────────────────────────────────────────
 //
@@ -33,6 +35,7 @@ const MIME: Record<string, string> = {
 export interface ServerDeps {
   engine: Engine;
   repo: Repo;
+  target: Pick<Target, 'catalogStats'>;
   scheduler: Scheduler;
   raw: RawStore;
   config: ServiceConfig;
@@ -123,9 +126,10 @@ function taskView(t: TaskRow, full = false) {
 }
 
 export function createDashboardServer(deps: ServerDeps): Server {
-  const { engine, repo, scheduler, raw, config, log } = deps;
+  const { engine, repo, target, scheduler, raw, config, log } = deps;
   const now = deps.now ?? Date.now;
   const db = repo.db;
+  const catalog = new CatalogStatsCache(() => target.catalogStats(), repo, log, now);
 
   const allowedHosts = new Set(['localhost', '127.0.0.1', '[::1]', config.host]);
   try {
@@ -162,6 +166,19 @@ export function createDashboardServer(deps: ServerDeps): Server {
         recent: repo.listRuns({ limit: 25 }).map(runView),
         health: { warnings: healthWarnings(repo, config, t), heartbeat: readHeartbeat(repo) ?? null },
         long_run_warn_minutes: config.longRunWarnMinutes,
+      };
+    }),
+
+    route('GET', '/api/catalog', async () => {
+      const day = db
+        .prepare(`select coalesce(sum(json_extract(summary, '$.priceChanges')), 0) as n from runs where finished_at >= ?`)
+        .get(now() - 24 * 60 * 60 * 1000) as { n: number };
+      const last = repo.lastRun(['full', 'deltas'], ['succeeded', 'partial']);
+      return {
+        ...(await catalog.get()),
+        price_changes_24h: day.n,
+        last_sync: last ? runView(last) : null,
+        health: { warnings: healthWarnings(repo, config, now()) },
       };
     }),
 
